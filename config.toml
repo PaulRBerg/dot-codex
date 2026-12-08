@@ -486,7 +486,7 @@ notify = [
   "gpt-5.6-sol" = 4
 
 [tui.presets.1]
-  input = "/model gpt-6.2-astra --reasoning=xhigh --speed=standar"
+  input = "/model gpt-6.2-astra --reasoning=xhigh --speed=standard"
   label = ""
 
 [tui.presets.2]
