@@ -25,10 +25,12 @@ web_search = "live"
 # Desktop app rewrites "notify" on start: https://github.com/openai/codex/issues/28404
 # It does this even if "Turn completion notifications", "Enable permission notifications",
 # and "Enable question notifications" are all set to false
-# ai-notify uses native hooks in hooks.json; this callback only serves the Desktop app.
+# Forward turn completions so ai-notify can check the client that submitted each turn.
 notify = [
   "/Users/prb/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient",
   "turn-ended",
+  "--previous-notify",
+  '["ai-notify","codex"]',
 ]
 
 # ---------------------------------------------------------------------------- #

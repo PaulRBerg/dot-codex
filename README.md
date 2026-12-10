@@ -74,9 +74,9 @@ Active hooks:
   options in any order, and force pushes outside the `git push [origin] <force-flag>` forms that `rules/git.rules`
   prompts on. Execpolicy prefix rules cannot match options after other arguments or anchor at the end of a command, so
   the rules keep only the prefix forms and leave `git stash list`/`show` usable.
-- `ai-notify event codex`: records task context on `UserPromptSubmit` and sends desktop completion notifications on
-  `Stop`. Codex disables native hooks for internal title generation. The Desktop-owned `notify` wrapper no longer
-  forwards to ai-notify, preventing duplicate completion alerts.
+- `ai-notify event codex` tracks turns silently. The Desktop-owned `notify` wrapper forwards completions to
+  `ai-notify codex`, which checks the client that submitted the turn. Only recognized interactive clients can send
+  desktop alerts.
 
 The clipboard hook excludes subagent sessions using hook metadata and the first `session_meta` transcript record. If
 provenance is missing, unreadable, or unknown, it skips copying without blocking prompt submission. The transcript
