@@ -721,6 +721,9 @@ notify = [
 [projects."/Users/prb/projects/psihedelice"]
   trust_level = "trusted"
 
+[projects."/Users/prb/projects/dezincriminare"]
+  trust_level = "trusted"
+
 [mcp_servers.prb-life]
   command = "/Applications/PRB Life.app/Contents/MacOS/prb-life-mcp"
   required = false

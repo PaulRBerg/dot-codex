@@ -1,1 +1,19 @@
-["clear", "model", "clear", "copy", "copy", "clear", "compact", "compact", "compact", "compact"]
+[
+  "clear",
+  "model",
+  "clear",
+  "copy",
+  "copy",
+  "clear",
+  "compact",
+  "compact",
+  "compact",
+  "compact",
+  "model",
+  "agents",
+  "copy",
+  "copy",
+  "clear",
+  "model",
+  "copy"
+]
