@@ -21,6 +21,7 @@ import json
 import re
 import shlex
 import sys
+from collections.abc import Iterator
 from pathlib import PurePath
 
 SEPARATOR_CHARS = ";&|()`\n"
@@ -42,8 +43,7 @@ WRAPPERS = {
 SHELLS = {"bash", "dash", "sh", "zsh"}
 GIT_OPTIONS_WITH_VALUE = {"-C", "-c", "--config-env", "--git-dir", "--namespace", "--work-tree"}
 TREE_PATHSPECS = {".", "./", ":/", ":/."}
-FORCE_PUSH_PROMPT_FLAGS = {"--force", "-f", "--force-with-lease", "--force-if-includes"}
-STASH_READ_SUBCOMMANDS = {"apply", "branch", "create", "drop", "list", "pop", "show", "store"}
+FORCE_PUSH_FLAGS = {"--force", "-f", "--force-with-lease", "--force-if-includes"}
 AUTOSTASH_CONFIG_KEYS = {"merge.autostash", "rebase.autostash"}
 FALSE_VALUES = {"0", "false", "no", "off"}
 
@@ -115,16 +115,13 @@ def split_commands(script: str) -> list[list[str]]:
 
 def strip_redirections(words: list[str]) -> list[str]:
     kept: list[str] = []
-    skip_next = False
-    for word in words:
-        if skip_next:
-            skip_next = False
-            continue
+    remaining = iter(words)
+    for word in remaining:
         match = REDIRECTION.match(word)
-        if match:
-            skip_next = not match.group(1)
-            continue
-        kept.append(word)
+        if not match:
+            kept.append(word)
+        elif not match.group(1):
+            next(remaining, None)  # Separate redirection target.
     return kept
 
 
@@ -135,8 +132,7 @@ def unwrap(words: list[str]) -> list[str]:
         word = words[index]
         if ASSIGNMENT.match(word):
             index += 1
-        elif PurePath(word).name in WRAPPERS:
-            wrapper = PurePath(word).name
+        elif (wrapper := PurePath(word).name) in WRAPPERS:
             index += 1
             while index < len(words) and words[index].startswith("-"):
                 index += 2 if words[index] in WRAPPERS[wrapper] else 1
@@ -149,39 +145,37 @@ def unwrap(words: list[str]) -> list[str]:
 
 def shell_script(words: list[str]) -> str | None:
     """Return the ``-c`` script of a shell invocation such as ``bash -lc '...'``."""
-    for index, word in enumerate(words[1:], start=1):
+    remaining = iter(words[1:])
+    for word in remaining:
         if not word.startswith("-"):
             return None
         if not word.startswith("--") and word.endswith("c"):
-            return words[index + 1] if index + 1 < len(words) else None
+            return next(remaining, None)
     return None
 
 
-def parse_options(subcommand: str, args: list[str]) -> tuple[set[str], list[str]]:
+def parse_options(subcommand: str, args: Iterator[str]) -> tuple[set[str], list[str]]:
     """Return the options (``--long`` names or ``-x`` letters) and operands of a subcommand."""
     short_values = SHORT_VALUE_OPTIONS.get(subcommand, "")
     short_attached = SHORT_ATTACHED_OPTIONS.get(subcommand, "")
     long_values = LONG_VALUE_OPTIONS.get(subcommand, set())
     options: set[str] = set()
     operands: list[str] = []
-    index = 0
-    while index < len(args):
-        arg = args[index]
-        index += 1
+    for arg in args:
         if arg == "--":
-            operands.extend(args[index:])
+            operands.extend(args)
             break
         if arg.startswith("--"):
-            name = arg.split("=", 1)[0]
+            name, attached, _ = arg.partition("=")
             options.add(name)
-            if "=" not in arg and name in long_values:
-                index += 1
+            if not attached and name in long_values:
+                next(args, None)
         elif arg.startswith("-") and len(arg) > 1:
             for position, letter in enumerate(arg[1:], start=2):
                 options.add(f"-{letter}")
                 if letter in short_values:
                     if position == len(arg):
-                        index += 1
+                        next(args, None)
                     break
                 if letter in short_attached:
                     break
@@ -195,57 +189,52 @@ def execpolicy_prompts_force_push(git_args: list[str]) -> bool:
     if git_args[:1] != ["push"]:
         return False
     flag_index = 2 if git_args[1:2] == ["origin"] else 1
-    return len(git_args) > flag_index and git_args[flag_index] in FORCE_PUSH_PROMPT_FLAGS
+    return len(git_args) > flag_index and git_args[flag_index] in FORCE_PUSH_FLAGS
 
 
-def git_denial(args: list[str]) -> str | None:
-    """Return the denial reason for one git invocation's arguments, or None to allow it."""
-    raw_args = args
+def git_rule(git_args: list[str]) -> str | None:
+    """Return the matching key in REASONS, or None to allow this invocation."""
+    args = iter(git_args)
     autostash_config = False
-    while args and args[0].startswith("-"):
-        option, args = args[0], args[1:]
-        if option in GIT_OPTIONS_WITH_VALUE and args:
-            value, args = args[0], args[1:]
-            key, _, setting = value.partition("=")
-            if option == "-c" and key.lower() in AUTOSTASH_CONFIG_KEYS:
+    for arg in args:
+        if not arg.startswith("-"):
+            subcommand = arg
+            break
+        if arg in GIT_OPTIONS_WITH_VALUE:
+            key, _, setting = next(args, "").partition("=")
+            if arg == "-c" and key.lower() in AUTOSTASH_CONFIG_KEYS:
                 autostash_config = setting.lower() not in FALSE_VALUES
-    if not args:
+    else:
         return None
-    subcommand, args = args[0], args[1:]
-    options, operands = parse_options(subcommand, args)
-    tree_operand = any(operand in TREE_PATHSPECS for operand in operands)
 
+    if subcommand == "stash":
+        action = next(args, "push")  # Bare stash implies push.
+        return "stash" if action in {"clear", "push", "save"} or action.startswith("-") else None
+    if subcommand == "clean":
+        return "clean"
+
+    options, operands = parse_options(subcommand, args)
+    tree_operand = not TREE_PATHSPECS.isdisjoint(operands)
     if subcommand == "add":
-        tree_wide = bool({"-A", "--all"} & options) or (
-            bool({"-u", "--update"} & options) and not operands
-        )
-        denied = tree_wide or tree_operand
+        pathless_update = not operands and bool({"-u", "--update"} & options)
+        matched = tree_operand or pathless_update or bool({"-A", "--all"} & options)
     elif subcommand == "commit":
-        denied = bool({"-a", "--all"} & options) or tree_operand
-    elif subcommand == "stash":
-        denied = (
-            not args
-            or args[0] in {"clear", "push", "save"}
-            or (args[0] not in STASH_READ_SUBCOMMANDS and args[0].startswith("-"))
-        )
+        matched = tree_operand or bool({"-a", "--all"} & options)
     elif subcommand in {"checkout", "restore"}:
-        denied = tree_operand
+        matched = tree_operand
     elif subcommand == "reset":
-        denied = "--hard" in options
-    elif subcommand == "clean":
-        denied = True
+        matched = "--hard" in options
     elif subcommand in {"merge", "pull", "rebase"}:
         if "--no-autostash" in options:
             return None
-        return REASONS["autostash"] if "--autostash" in options or autostash_config else None
+        return "autostash" if "--autostash" in options or autostash_config else None
     elif subcommand == "push":
-        forced = bool(
-            {"--force", "--force-with-lease", "--force-if-includes", "-f"} & options
-        ) or any(operand.startswith("+") for operand in operands)
-        denied = forced and not execpolicy_prompts_force_push(raw_args)
+        if execpolicy_prompts_force_push(git_args):
+            return None
+        matched = bool(FORCE_PUSH_FLAGS & options) or any(arg.startswith("+") for arg in operands)
     else:
-        denied = False
-    return REASONS[subcommand] if denied else None
+        return None
+    return subcommand if matched else None
 
 
 def command_denial(script: str, depth: int = 0) -> str | None:
@@ -256,9 +245,9 @@ def command_denial(script: str, depth: int = 0) -> str | None:
             continue
         program = PurePath(words[0]).name
         if program == "git":
-            reason = git_denial(words[1:])
-            if reason:
-                return f"`{shlex.join(words)}` {reason}"
+            rule = git_rule(words[1:])
+            if rule:
+                return f"`{shlex.join(words)}` {REASONS[rule]}"
         elif program in SHELLS and depth < 3:
             nested = shell_script(words)
             if nested:
