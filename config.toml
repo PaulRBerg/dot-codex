@@ -199,6 +199,10 @@ notify = [
   cwd = "."
   enabled = false
 
+[mcp_servers.xcode]
+  args = ["mcpbridge"]
+  command = "xcrun"
+
 [mcp_servers.serena]
   args = ["--context=codex"]
   command = "/Users/prb/projects/agent-skills/mcp/serena.sh"
