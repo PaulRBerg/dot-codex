@@ -17,25 +17,57 @@ HOOK_SOURCE = REPOSITORY_ROOT / ".husky" / "pre-commit"
 TRUST_CHECK_SOURCE = REPOSITORY_ROOT / "hooks" / "PreCommit" / "check_codex_hook_trust.py"
 
 
-class PreCommitHookTest(unittest.TestCase):
+class GitSandbox(unittest.TestCase):
     def setUp(self) -> None:
-        self.temporary_directory = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temporary_directory.cleanup)
-        self.repo = Path(self.temporary_directory.name) / "repo"
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.repo = self.root / "repo"
         self.repo.mkdir()
-        self.tools = self.repo / "tools"
+        self.tools = self.root / "tools"
         self.tools.mkdir()
-        self.tool_log = self.repo / "tool.log"
-        self.bun_attempts = self.repo / "bun-attempts"
-        self.snapshot_root = Path(tempfile.gettempdir())
-        self.existing_snapshots = set(self.snapshot_root.glob("codex-precommit.*"))
+        self.tool_log = self.root / "tool.log"
+        # A parent Git hook can export its own index and repository paths.
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")} | {
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "PATH": f"{self.tools}{os.pathsep}{os.environ['PATH']}",
+            "TOOL_LOG": str(self.tool_log),
+            "TMPDIR": str(self.root),
+        }
 
         self._git("init", "-q")
         self._git("config", "user.email", "hooks@example.test")
         self._git("config", "user.name", "Hook Test")
+        self._write("docs/note.md", "# Baseline\n")
+
+    def _git(
+        self, *arguments: str, env: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", *arguments],
+            cwd=self.repo,
+            env=self.env | (env or {}),
+            check=True,
+            text=True,
+            capture_output=True,
+        )
+
+    def _write(self, filename: str, contents: str) -> None:
+        destination = self.repo / filename
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(contents)
+
+    def _write_tool(self, name: str, contents: str) -> None:
+        destination = self.tools / name
+        destination.write_text(contents)
+        destination.chmod(destination.stat().st_mode | stat.S_IXUSR)
+
+
+class PreCommitHookTest(GitSandbox):
+    def setUp(self) -> None:
+        super().setUp()
+        self.env["CODEX_HOME"] = str(self.repo)
         self.active_hook_key = f"{self.repo}/hooks.json:user_prompt_submit:0:0"
         self.baseline_config = self._trust_config([self.active_hook_key])
-        self._write("docs/note.md", "# Baseline\n")
         self._write("config.toml", self.baseline_config)
         self._write(
             "hooks.json",
@@ -51,6 +83,7 @@ class PreCommitHookTest(unittest.TestCase):
             TRUST_CHECK_SOURCE, self.repo / "hooks" / "PreCommit" / "check_codex_hook_trust.py"
         )
         self._write_tool("bun", BUN_STUB)
+        self._write_tool("sleep", SLEEP_STUB)
         self._write_tool("uv", UV_STUB)
         self._write_tool("codex", CODEX_STUB)
 
@@ -141,6 +174,20 @@ class PreCommitHookTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.tool_log.read_text().count("bun:run lint-staged\n"), 3)
 
+    def test_persistent_staged_file_failure_reports_only_the_last_attempt(self) -> None:
+        self._write("docs/note.md", "# Fully staged\n")
+        self._git("add", "docs/note.md")
+
+        result = self._run_hook(BUN_EXIT="9", BUN_ERROR="Failed to get staged files!")
+
+        self.assertEqual(result.returncode, 9)
+        self.assertEqual(result.stdout, "Failed to get staged files!\n")
+        self.assertEqual(result.stderr, "")
+        attempt = "bun-index:\nbun:run lint-staged\n"
+        self.assertEqual(
+            self.tool_log.read_text(), f"{attempt}sleep:1\n{attempt}sleep:2\n{attempt}"
+        )
+
     def test_stale_trust_in_alternate_index_uses_staged_snapshot(self) -> None:
         alternate_index = self._alternate_index()
         stale_key = f"{self.repo}/hooks.json:user_prompt_submit:0:1"
@@ -186,7 +233,7 @@ class PreCommitHookTest(unittest.TestCase):
         self._assert_no_snapshots_remain()
 
     def test_project_trust_is_discovered_from_its_project_root(self) -> None:
-        project_root = Path(self.temporary_directory.name) / "project"
+        project_root = self.root / "project"
         (project_root / ".codex").mkdir(parents=True)
         project_key = f"{project_root}/.codex/hooks.json:session_start:0:0"
         self._write("config.toml", self._trust_config([self.active_hook_key, project_key]))
@@ -198,7 +245,7 @@ class PreCommitHookTest(unittest.TestCase):
         self._assert_no_snapshots_remain()
 
     def test_explicit_codex_home_is_distinct_from_validation_checkout(self) -> None:
-        codex_home = Path(self.temporary_directory.name) / "canonical-codex-home"
+        codex_home = self.root / "canonical-codex-home"
         codex_home.mkdir()
         active_key = f"{codex_home}/hooks.json:user_prompt_submit:0:0"
         self._write("config.toml", self._trust_config([active_key]))
@@ -258,22 +305,13 @@ class PreCommitHookTest(unittest.TestCase):
         return "\n".join(lines).rstrip() + "\n"
 
     def _assert_no_snapshots_remain(self) -> None:
-        self.assertEqual(set(self.snapshot_root.glob("codex-precommit.*")), self.existing_snapshots)
-
-    def _environment(self, **environment: str) -> dict[str, str]:
-        env = os.environ | environment
-        env["PATH"] = f"{self.tools}{os.pathsep}{env['PATH']}"
-        env["CODEX_HOME"] = environment.get("CODEX_HOME", str(self.repo))
-        env["TOOL_LOG"] = str(self.tool_log)
-        env["BUN_ATTEMPTS_FILE"] = str(self.bun_attempts)
-        env["TMPDIR"] = str(self.snapshot_root)
-        return env
+        self.assertEqual(list(self.root.glob("codex-precommit.*")), [])
 
     def _run_hook(self, **environment: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             ["sh", ".husky/pre-commit"],
             cwd=self.repo,
-            env=self._environment(**environment),
+            env=self.env | environment,
             check=False,
             text=True,
             capture_output=True,
@@ -283,50 +321,16 @@ class PreCommitHookTest(unittest.TestCase):
         return subprocess.run(
             ["python3", "hooks/PreCommit/check_codex_hook_trust.py"],
             cwd=self.repo,
-            env=self._environment(**environment),
+            env=self.env | environment,
             check=False,
             text=True,
             capture_output=True,
         )
 
-    def _git(
-        self, *arguments: str, env: dict[str, str] | None = None
-    ) -> subprocess.CompletedProcess[str]:
-        command_env = os.environ | (env or {})
-        return subprocess.run(
-            ["git", *arguments],
-            cwd=self.repo,
-            env=command_env,
-            check=True,
-            text=True,
-            capture_output=True,
-        )
 
-    def _write(self, filename: str, contents: str) -> None:
-        destination = self.repo / filename
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_text(contents)
-
-    def _write_tool(self, name: str, contents: str) -> None:
-        destination = self.tools / name
-        destination.write_text(contents)
-        destination.chmod(destination.stat().st_mode | stat.S_IXUSR)
-
-
-class LintStagedConfigurationTest(unittest.TestCase):
+class LintStagedConfigurationTest(GitSandbox):
     def setUp(self) -> None:
-        self.temporary_directory = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temporary_directory.cleanup)
-        self.repo = Path(self.temporary_directory.name) / "repo"
-        self.repo.mkdir()
-        self.tools = self.repo / "tools"
-        self.tools.mkdir()
-        self.tool_log = self.repo / "tool.log"
-
-        self._git("init", "-q")
-        self._git("config", "user.email", "lint-staged@example.test")
-        self._git("config", "user.name", "Lint Staged Test")
-        self._write("docs/note.md", "# Baseline\n")
+        super().setUp()
         self._write("settings.toml", 'title = "baseline"\n')
         self._git("add", "docs/note.md", "settings.toml")
         self._git("commit", "-qm", "Initial commit")
@@ -337,10 +341,6 @@ class LintStagedConfigurationTest(unittest.TestCase):
         self._write("docs/note.md", "# Unformatted\n")
         self._write("settings.toml", 'title = "changed"\n')
         self._git("add", "docs/note.md", "settings.toml")
-        env = os.environ | {
-            "PATH": f"{self.tools}{os.pathsep}{os.environ['PATH']}",
-            "TOOL_LOG": str(self.tool_log),
-        }
 
         result = subprocess.run(
             [
@@ -353,7 +353,7 @@ class LintStagedConfigurationTest(unittest.TestCase):
                 "--no-hide-partially-staged",
             ],
             cwd=self.repo,
-            env=env,
+            env=self.env,
             check=False,
             text=True,
             capture_output=True,
@@ -367,36 +367,12 @@ class LintStagedConfigurationTest(unittest.TestCase):
         self.assertIn(str(self.repo / "settings.toml"), log)
         self.assertEqual(self._git("show", ":docs/note.md").stdout, "# Formatted\n")
 
-    def _git(self, *arguments: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            ["git", *arguments],
-            cwd=self.repo,
-            check=True,
-            text=True,
-            capture_output=True,
-        )
-
-    def _write(self, filename: str, contents: str) -> None:
-        destination = self.repo / filename
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_text(contents)
-
-    def _write_tool(self, name: str, contents: str) -> None:
-        destination = self.tools / name
-        destination.write_text(contents)
-        destination.chmod(destination.stat().st_mode | stat.S_IXUSR)
-
 
 BUN_STUB = """#!/bin/sh
 printf 'bun-index:%s\\n' "${GIT_INDEX_FILE-}" >> "$TOOL_LOG"
 printf 'bun:%s\\n' "$*" >> "$TOOL_LOG"
 if [ "${BUN_MODE-}" = transient ]; then
-  attempt=0
-  if [ -f "$BUN_ATTEMPTS_FILE" ]; then
-    attempt=$(sed -n '1p' "$BUN_ATTEMPTS_FILE")
-  fi
-  attempt=$((attempt + 1))
-  printf '%s\\n' "$attempt" > "$BUN_ATTEMPTS_FILE"
+  attempt=$(grep -c '^bun:' "$TOOL_LOG")
   if [ "$attempt" -lt 3 ]; then
     printf 'Failed to get staged files!\\n' >&2
     exit 1
@@ -406,6 +382,10 @@ if [ -n "${BUN_ERROR-}" ]; then
   printf '%s\\n' "$BUN_ERROR" >&2
 fi
 exit "${BUN_EXIT:-0}"
+"""
+
+SLEEP_STUB = """#!/bin/sh
+printf 'sleep:%s\\n' "$1" >> "$TOOL_LOG"
 """
 
 UV_STUB = """#!/bin/sh
