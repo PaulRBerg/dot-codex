@@ -1,15 +1,8 @@
 #!/usr/bin/env -S uv run python
-"""Copy submitted Codex prompts to the macOS clipboard for Raycast history.
+"""Copy interactive Codex prompt prose to Raycast clipboard history.
 
-Keep interactive prompt prose in Raycast history. Omit marked pastes, images,
-fenced code, long lines and oversized tails.
-
-Codex can add UserPromptSubmit stdout to developer context, so this hook writes
-nothing to stdout. Warnings go to stderr and every error path exits 0 to avoid
-breaking prompt submission.
-
-Set ``CODEX_CLIP_DEBUG=1`` to append raw stdin to ``.debug.jsonl`` next to this
-script for checking how Codex represents prompts and pasted content.
+UserPromptSubmit sends stdout to the model. Keep it empty, warn on stderr,
+and exit successfully even if the clipboard is unavailable.
 """
 
 import hashlib
@@ -18,6 +11,7 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +22,7 @@ MAX_CHARS = 8000
 MAX_LINES = 150
 MIN_PROMPT_CHARS = 50
 SHORT_ID_CHARS = 8
+MAX_LABEL_CHARS = 32
 MAX_SESSION_HEADER_BYTES = 1024 * 1024
 
 MARKER_RE = re.compile(
@@ -81,40 +76,30 @@ THREAD_ID_KEYS = (
     "conversationId",
 )
 NESTED_METADATA_KEYS = ("thread", "session", "conversation", "turn", "workspace")
-PROMPT_SOURCE_KEYS = (
-    "actor",
-    "author",
-    "client",
+INTERACTIVE_SOURCES = ("cli", "vscode")
+SOURCE_KEYS = (
     "event_source",
     "eventSource",
     "origin",
-    "originator",
     "prompt_kind",
     "promptKind",
     "prompt_source",
     "promptSource",
-    "role",
-    "sender",
     "session_kind",
     "sessionKind",
     "source",
-    "thread_source",
-    "threadSource",
 )
-NESTED_SOURCE_KEYS = (*NESTED_METADATA_KEYS, "message", "metadata")
-INTERACTIVE_SOURCES = ("cli", "vscode")
-INTERACTIVE_CLIENTS = ("codex-tui", "codex_cli_rs", "codex_vscode", "Codex Desktop")
-
-
-def _strip_terminal_controls(text: str) -> str:
-    """Remove terminal responses and control bytes from captured prompt text."""
-    text = TERMINAL_ESCAPE_RE.sub("", text)
-    return CONTROL_CHARACTER_RE.sub("", text)
+SOURCE_RULES = (
+    (("thread_source", "threadSource", "role", "actor", "author", "sender"), ("user",)),
+    (("originator", "client"), ("codex-tui", "codex_cli_rs", "codex_vscode", "Codex Desktop")),
+    (SOURCE_KEYS, (*INTERACTIVE_SOURCES, "codex", "user", "human", "interactive")),
+)
 
 
 def sanitize_prompt(prompt: str) -> str:
     """Keep only prose, cutting the bounded head at whole-line boundaries."""
-    text = _strip_terminal_controls(prompt).replace("\r\n", "\n").replace("\r", "\n")
+    text = TERMINAL_ESCAPE_RE.sub("", prompt)
+    text = CONTROL_CHARACTER_RE.sub("", text).replace("\r\n", "\n").replace("\r", "\n")
     text = PASTE_BLOCK_RE.sub("", text)
     text = MARKER_RE.sub("", text)
     text = FENCE_RE.sub("", text)
@@ -135,80 +120,64 @@ def sanitize_prompt(prompt: str) -> str:
     return head.rstrip()
 
 
+def _records(data: dict[str, Any], keys: tuple[str, ...]) -> Iterator[dict[str, Any]]:
+    """Inspect top-level fields first, then the named children in order."""
+    yield data
+    for key in keys:
+        child = data.get(key)
+        if isinstance(child, dict):
+            yield child
+
+
 def _has_non_human_source(data: dict[str, Any]) -> bool:
     """Reject conflicting provenance even when the thread belongs to a user."""
-    for record in (data, *(data.get(key) for key in NESTED_SOURCE_KEYS)):
-        if not isinstance(record, dict):
-            continue
+    for record in _records(data, (*NESTED_METADATA_KEYS, "message", "metadata")):
         if record.get("agent_id") is not None or record.get("agentId") is not None:
             return True
-        for key in PROMPT_SOURCE_KEYS:
-            if key not in record:
-                continue
-            value = record[key]
-            if key in ("originator", "client"):
-                if value not in INTERACTIVE_CLIENTS:
-                    return True
-            elif key in ("thread_source", "threadSource", "role", "actor", "author", "sender"):
-                if value != "user":
-                    return True
-            elif value not in (*INTERACTIVE_SOURCES, "codex", "user", "human", "interactive"):
+        for keys, allowed in SOURCE_RULES:
+            if any(key in record and record[key] not in allowed for key in keys):
                 return True
     return False
 
 
 def _is_user_session(data: dict[str, Any]) -> bool:
-    """Verify session provenance before writing to the clipboard.
-
-    Codex exec also records thread_source=user. Require an interactive source
-    in the bounded transcript header whenever a transcript is supplied.
-    Unknown provenance skips the clipboard write without blocking the prompt.
-    """
+    """Codex exec also reports thread_source=user, so a supplied transcript must be interactive."""
     if _has_non_human_source(data):
         return False
 
     transcript = data.get("transcript_path")
-    if transcript is not None:
-        if not isinstance(transcript, str):
-            return False
-        try:
-            path = Path(transcript)
-            if not path.is_file():
-                return False
-            with path.open("rb") as stream:
-                header = stream.readline(MAX_SESSION_HEADER_BYTES + 1)
-            if len(header) > MAX_SESSION_HEADER_BYTES:
-                return False
-            record = json.loads(header)
-        except (OSError, ValueError, RecursionError):
-            return False
-        if not isinstance(record, dict) or record.get("type") != "session_meta":
-            return False
-        data = record.get("payload")
-        if not isinstance(data, dict) or _has_non_human_source(data):
-            return False
+    if transcript is None:
+        return data.get("thread_source") == "user" or data.get("source") in INTERACTIVE_SOURCES
+    if not isinstance(transcript, str):
+        return False
 
-        return data.get("source") in INTERACTIVE_SOURCES
-
-    return data.get("thread_source") == "user" or data.get("source") in INTERACTIVE_SOURCES
+    try:
+        path = Path(transcript)
+        if not path.is_file():
+            return False
+        with path.open("rb") as stream:
+            header = stream.readline(MAX_SESSION_HEADER_BYTES + 1)
+        if len(header) > MAX_SESSION_HEADER_BYTES:
+            return False
+        record = json.loads(header)
+    except (OSError, ValueError, RecursionError):
+        return False
+    if not isinstance(record, dict) or record.get("type") != "session_meta":
+        return False
+    payload = record.get("payload")
+    return (
+        isinstance(payload, dict)
+        and payload.get("source") in INTERACTIVE_SOURCES
+        and not _has_non_human_source(payload)
+    )
 
 
 def _first_string(data: dict[str, Any], keys: tuple[str, ...]) -> str:
-    """Return the first non-empty string found at top level or one level deep."""
-    for key in keys:
-        value = data.get(key)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-
-    for parent_key in NESTED_METADATA_KEYS:
-        parent = data.get(parent_key)
-        if not isinstance(parent, dict):
-            continue
+    for record in _records(data, NESTED_METADATA_KEYS):
         for key in keys:
-            value = parent.get(key)
+            value = record.get(key)
             if isinstance(value, str) and value.strip():
                 return value.strip()
-
     return ""
 
 
@@ -220,25 +189,13 @@ def _safe_metadata_value(value: str, max_chars: int) -> str:
 
 
 def _short_identifier(value: str) -> str:
-    """Return a short readable identifier from a thread/session-ish value."""
+    """Shorten a UUID, thread URL or plain identifier for clipboard history."""
     match = UUID_RE.search(value)
     if match:
         return match.group(1).lower()
 
     text = value.removeprefix("codex://threads/")
     return _safe_metadata_value(text, SHORT_ID_CHARS)
-
-
-def _session_cwd(data: dict[str, Any]) -> Path:
-    """Return the session cwd from hook data when present, otherwise process cwd."""
-    value = _first_string(data, CWD_KEYS)
-    if not value:
-        return Path.cwd()
-
-    path = Path(value).expanduser()
-    if not path.is_absolute():
-        path = Path.cwd() / path
-    return path
 
 
 def _git_output(cwd: Path, *args: str) -> str:
@@ -254,26 +211,6 @@ def _git_output(cwd: Path, *args: str) -> str:
         return ""
 
 
-def _repo_root(cwd: Path) -> Path:
-    """Return the git root for cwd, falling back to cwd."""
-    root = _git_output(cwd, "rev-parse", "--show-toplevel")
-    if root:
-        return Path(root)
-    return cwd
-
-
-def _repo_label(cwd: Path, repo_root: Path) -> str:
-    """Return a compact repo label, preferring remote origin over folder name."""
-    remote = _git_output(cwd, "config", "--get", "remote.origin.url")
-    match = GIT_REMOTE_PATH_RE.search(remote)
-    if match:
-        label = _safe_metadata_value(match.group(1), 32)
-        if label:
-            return label
-
-    return _safe_metadata_value(repo_root.name or str(repo_root), 32)
-
-
 def _path_reference(path: Path) -> str:
     """Return a short stable reference for non-git directories."""
     try:
@@ -284,23 +221,25 @@ def _path_reference(path: Path) -> str:
 
 
 def build_metadata_prefix(data: dict[str, Any]) -> str:
-    """Build a short provenance prefix for clipboard history."""
-    cwd = _session_cwd(data)
-    repo_root = _repo_root(cwd)
-    project = _repo_label(cwd, repo_root)
-
-    parts = []
-    if project:
-        parts.append(f"repo:{project}")
+    """Prefer the remote name and thread ID, falling back to local Git or path data."""
+    cwd = Path(_first_string(data, CWD_KEYS)).expanduser().absolute()
+    remote = _git_output(cwd, "config", "--get", "remote.origin.url")
+    match = GIT_REMOTE_PATH_RE.search(remote)
+    project = _safe_metadata_value(match.group(1), MAX_LABEL_CHARS) if match else ""
 
     thread_id = _short_identifier(_first_string(data, THREAD_ID_KEYS))
     if thread_id:
-        parts.append(f"thread:{thread_id}")
+        reference = f"thread:{thread_id}"
     else:
-        ref = _git_output(cwd, "rev-parse", "--short=8", "HEAD")
-        parts.append(f"ref:{ref or _path_reference(repo_root)}")
+        head = _git_output(cwd, "rev-parse", "--short=8", "HEAD")
+        reference = f"ref:{head}" if head else ""
 
-    return f"[{' '.join(parts)}]" if parts else ""
+    if not project or not reference:
+        root = Path(_git_output(cwd, "rev-parse", "--show-toplevel") or cwd)
+        project = project or _safe_metadata_value(root.name or str(root), MAX_LABEL_CHARS)
+        reference = reference or f"ref:{_path_reference(root)}"
+
+    return f"[repo:{project} {reference}]" if project else f"[{reference}]"
 
 
 def format_clipboard_prompt(prompt: str, data: dict[str, Any]) -> str:

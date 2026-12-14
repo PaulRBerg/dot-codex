@@ -9,7 +9,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parent))
 
@@ -83,19 +83,16 @@ class TestSanitizePrompt(unittest.TestCase):
         result = hook.sanitize_prompt("before\n```ts\nconst x = 1;\n```\nafter")
 
         self.assertEqual(result, "before\n\nafter")
-        self.assertNotIn("const x", result)
 
     def test_strips_quad_backtick_fence(self) -> None:
         result = hook.sanitize_prompt("````md\n```\nnested\n```\n````")
 
         self.assertEqual(result, "")
-        self.assertNotIn("nested", result)
 
     def test_strips_unterminated_fence(self) -> None:
         result = hook.sanitize_prompt("see this:\n```python\nimport os\nprint(os)")
 
         self.assertEqual(result, "see this:")
-        self.assertNotIn("import os", result)
 
     def test_omits_long_line(self) -> None:
         long_line = "x" * (hook.LONG_LINE_CHARS + 1)
@@ -107,9 +104,6 @@ class TestSanitizePrompt(unittest.TestCase):
         result = hook.sanitize_prompt(prompt)
 
         self.assertEqual(result, prompt.rsplit("\n", 1)[0])
-        self.assertIn("line0", result)
-        self.assertIn(f"line{hook.MAX_LINES - 1}", result)
-        self.assertNotIn(f"line{hook.MAX_LINES}", result)
 
     def test_omits_over_cap_characters_on_line_boundary(self) -> None:
         line = "x" * hook.LONG_LINE_CHARS
@@ -132,74 +126,50 @@ class TestSanitizePrompt(unittest.TestCase):
         self.assertEqual(hook.sanitize_prompt("\n" * (hook.MAX_LINES + 10)), "")
 
 
+def _local_git(cwd: Path, *args: str) -> str:
+    """A local checkout with a commit and no origin."""
+    return {"--show-toplevel": "/tmp/work/my repo", "HEAD": "dd66016a"}.get(args[-1], "")
+
+
 class TestMetadataPrefix(unittest.TestCase):
     def test_builds_metadata_with_thread_id(self) -> None:
         data = {
             "cwd": "/tmp/work/my repo/subdir",
             "thread_id": "0199a213-81c0-7800-8aa1-bbab2a035a53",
         }
-
-        with patch.object(hook, "_git_output", side_effect=["/tmp/work/my repo", ""]):
-            self.assertEqual(
-                hook.build_metadata_prefix(data),
-                "[repo:my-repo thread:0199a213]",
-            )
+        with patch.object(hook, "_git_output", side_effect=_local_git):
+            self.assertEqual(hook.build_metadata_prefix(data), "[repo:my-repo thread:0199a213]")
 
     def test_prefers_remote_repo_name(self) -> None:
-        data = {
-            "cwd": "/tmp/work/.codex",
-            "thread_id": "0199a213-81c0-7800-8aa1-bbab2a035a53",
-        }
+        data = {"cwd": "/tmp/work/.codex", "thread_id": "0199a213-81c0-7800-8aa1-bbab2a035a53"}
+        remote = "git@github.com:PaulRBerg/dot-codex.git"
+        with patch.object(hook, "_git_output", return_value=remote) as git:
+            self.assertEqual(hook.build_metadata_prefix(data), "[repo:dot-codex thread:0199a213]")
+        git.assert_called_once_with(Path(data["cwd"]), "config", "--get", "remote.origin.url")
 
-        with patch.object(
-            hook,
-            "_git_output",
-            side_effect=[
-                "/tmp/work/.codex",
-                "git@github.com:PaulRBerg/dot-codex.git",
-            ],
+    def test_thread_id_precedence(self) -> None:
+        for data, expected in (
+            ({"thread": {"threadId": "thr_1234567890"}}, "thr_1234"),
+            ({"thread_id": "codex://threads/abc", "session_id": "other"}, "abc"),
+            ({"thread": {"threadId": "nested"}, "session_id": "top"}, "top"),
         ):
-            self.assertEqual(
-                hook.build_metadata_prefix(data),
-                "[repo:dot-codex thread:0199a213]",
-            )
-
-    def test_builds_metadata_with_nested_thread_id(self) -> None:
-        data = {
-            "cwd": "/tmp/work/demo",
-            "thread": {"threadId": "thr_1234567890"},
-        }
-
-        with patch.object(hook, "_git_output", side_effect=["/tmp/work/demo", ""]):
-            self.assertEqual(
-                hook.build_metadata_prefix(data),
-                "[repo:demo thread:thr_1234]",
-            )
+            with self.subTest(data=data), patch.object(hook, "_git_output", return_value=""):
+                prefix = hook.build_metadata_prefix({"cwd": "/tmp/work/demo", **data})
+                self.assertEqual(prefix, f"[repo:demo thread:{expected}]")
 
     def test_builds_metadata_with_git_ref_when_thread_missing(self) -> None:
-        data = {"cwd": "/tmp/work/demo"}
-
-        with patch.object(
-            hook,
-            "_git_output",
-            side_effect=["/tmp/work/demo", "", "dd66016a"],
-        ):
-            self.assertEqual(
-                hook.build_metadata_prefix(data),
-                "[repo:demo ref:dd66016a]",
-            )
+        data = {"cwd": "/tmp/work/my repo/subdir"}
+        with patch.object(hook, "_git_output", side_effect=_local_git):
+            self.assertEqual(hook.build_metadata_prefix(data), "[repo:my-repo ref:dd66016a]")
 
     def test_builds_metadata_with_path_ref_when_git_unavailable(self) -> None:
         data = {"cwd": "/tmp/work/demo"}
-
         with (
             patch.object(hook, "_git_output", return_value=""),
-            patch.object(hook, "_path_reference", return_value="deadbeef"),
+            patch.object(hook, "_path_reference", return_value="deadbeef") as path_ref,
         ):
-            self.assertEqual(
-                hook.build_metadata_prefix(data),
-                "[repo:demo ref:deadbeef]",
-            )
+            self.assertEqual(hook.build_metadata_prefix(data), "[repo:demo ref:deadbeef]")
+        path_ref.assert_called_once_with(Path(data["cwd"]))
 
     def test_formats_clipboard_prompt_with_metadata(self) -> None:
         prompt = _long_prompt()
@@ -243,18 +213,14 @@ class TestMetadataPrefix(unittest.TestCase):
             mock_prefix.assert_not_called()
 
     def test_format_skips_non_human_source_metadata(self) -> None:
-        prompt = _long_prompt()
-
-        with patch.object(hook, "build_metadata_prefix") as mock_prefix:
-            self.assertEqual(
-                hook.format_clipboard_prompt(prompt, {"role": "assistant"}),
-                "",
-            )
-            self.assertEqual(
-                hook.format_clipboard_prompt(prompt, {"message": {"source": "subagent"}}),
-                "",
-            )
-            mock_prefix.assert_not_called()
+        for metadata in ({"role": "assistant"}, {"message": {"source": "subagent"}}):
+            with (
+                self.subTest(metadata=metadata),
+                patch.object(hook, "build_metadata_prefix") as prefix,
+            ):
+                data = {"thread_source": "user", **metadata}
+                self.assertEqual(hook.format_clipboard_prompt(_long_prompt(), data), "")
+                prefix.assert_not_called()
 
     def test_format_keeps_codex_product_source_metadata(self) -> None:
         prompt = _long_prompt()
@@ -279,7 +245,9 @@ class TestMetadataPrefix(unittest.TestCase):
     def test_format_skips_task_notification_after_provenance(self) -> None:
         with patch.object(hook, "build_metadata_prefix") as mock_prefix:
             self.assertEqual(
-                hook.format_clipboard_prompt(_task_notification_prompt(), {}),
+                hook.format_clipboard_prompt(
+                    _task_notification_prompt(), {"thread_source": "user"}
+                ),
                 "",
             )
             mock_prefix.assert_not_called()
@@ -362,7 +330,7 @@ class TestSessionProvenance(unittest.TestCase):
                 self.assertFalse(hook._is_user_session(data))
         with tempfile.TemporaryDirectory() as directory:
             transcript = Path(directory) / "rollout.jsonl"
-            data = {"transcript_path": str(transcript)}
+            data = {"transcript_path": str(transcript), "thread_source": "user"}
             self.assertFalse(hook._is_user_session(data))
             for raw in (
                 "",
@@ -371,13 +339,22 @@ class TestSessionProvenance(unittest.TestCase):
                 "[]",
                 '{"type":"event_msg"}',
                 '{"type":"session_meta","payload":null}',
-                " " * (hook.MAX_SESSION_HEADER_BYTES + 1),
             ):
                 with self.subTest(raw_length=len(raw)):
                     transcript.write_text(raw)
                     self.assertFalse(hook._is_user_session(data))
             transcript.write_bytes(b"\xff\n")
             self.assertFalse(hook._is_user_session(data))
+
+    def test_transcript_header_size_limit(self) -> None:
+        header = b'{"type":"session_meta","payload":{"source":"cli"}}'
+        with tempfile.TemporaryDirectory() as directory:
+            transcript = Path(directory) / "rollout.jsonl"
+            data = {"transcript_path": str(transcript), "thread_source": "user"}
+            for size, accepted in ((1024 * 1024, True), (1024 * 1024 + 1, False)):
+                with self.subTest(size=size):
+                    transcript.write_bytes(header.ljust(size - 1) + b"\n")
+                    self.assertEqual(hook._is_user_session(data), accepted)
 
     def test_explicit_subagent_metadata_overrides_user_source(self) -> None:
         for metadata in ({"agent_id": "child"}, {"source": {"subagent": "review"}}):
@@ -395,6 +372,11 @@ class TestSessionProvenance(unittest.TestCase):
                 {"originator": "codex_exec"},
                 {"client": "codex-exec"},
                 {"thread_source": "automation"},
+                {"actor": "human"},
+                {"threadSource": None},
+                {"thread": {"agentId": "child"}},
+                {"session": {"originator": ["codex_cli_rs"]}},
+                {"conversation": {"promptSource": "exec"}},
                 {"message": {"role": "assistant"}},
                 {"metadata": {"source": "scheduled"}},
             ):
@@ -440,149 +422,88 @@ class TestSessionProvenance(unittest.TestCase):
             pbcopy.assert_not_called()
 
 
+USER = {"thread_source": "user", "session_id": "0199a213-81c0-7800-8aa1-bbab2a035a53"}
+
+
 class TestMain(unittest.TestCase):
-    def _run_main(self, raw: str) -> Any:
-        try:
-            data = json.loads(raw)
-            if isinstance(data, dict):
-                data.setdefault("thread_source", "user")
-                raw = json.dumps(data)
-        except json.JSONDecodeError:
-            pass
-        with (
-            patch.object(
-                hook,
-                "build_metadata_prefix",
-                return_value="[repo:demo thread:0199a213]",
-            ),
-            patch.object(hook.sys, "stdin", StringIO(raw)),
-            self.assertRaises(SystemExit) as exc_info,
-        ):
-            hook.main()
-
-        return exc_info.exception.code
-
-    @patch.object(hook.subprocess, "run")
-    def test_copies_sanitized_prompt(self, mock_run: MagicMock) -> None:
-        prompt = _mixed_prompt()
-        mock_run.return_value = MagicMock(returncode=0, stderr="")
-
-        self.assertEqual(self._run_main(json.dumps({"prompt": prompt})), 0)
-        mock_run.assert_called_once()
-        self.assertEqual(mock_run.call_args.args[0], [hook.PBCOPY])
-        self.assertEqual(
-            mock_run.call_args.kwargs["input"],
-            f"[repo:demo thread:0199a213]\n{_long_prompt()}",
+    def setUp(self) -> None:
+        self.pbcopy = self.enterContext(patch.object(hook.subprocess, "run"))
+        self.pbcopy.return_value.returncode = 0
+        self.git = self.enterContext(
+            patch.object(hook, "_git_output", return_value="git@example.org:work/demo.git")
         )
 
-    @patch.object(hook.subprocess, "run")
-    def test_only_interactive_header_reaches_pbcopy(self, mock_run: MagicMock) -> None:
-        mock_run.return_value.returncode = 0
+    def _run_main(self, event: dict[str, Any] | str) -> str:
+        raw = event if isinstance(event, str) else json.dumps(event)
+        stdout, stderr = StringIO(), StringIO()
+        with (
+            patch.object(hook.sys, "stdin", StringIO(raw)),
+            redirect_stdout(stdout),
+            redirect_stderr(stderr),
+            self.assertRaises(SystemExit) as result,
+        ):
+            hook.main()
+        self.assertEqual(result.exception.code, 0)
+        self.assertEqual(stdout.getvalue(), "")
+        return stderr.getvalue()
+
+    def test_copies_sanitized_prompt(self) -> None:
+        self.assertEqual(self._run_main({**USER, "prompt": _mixed_prompt()}), "")
+        self.pbcopy.assert_called_once()
+        self.assertEqual(self.pbcopy.call_args.args[0], [hook.PBCOPY])
+        self.assertEqual(
+            self.pbcopy.call_args.kwargs["input"], f"[repo:demo thread:0199a213]\n{_long_prompt()}"
+        )
+
+    def test_only_interactive_header_reaches_pbcopy(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             transcript = Path(directory) / "rollout.jsonl"
-            raw = json.dumps({"prompt": _mixed_prompt(), "transcript_path": str(transcript)})
+            event = {**USER, "prompt": _mixed_prompt(), "transcript_path": str(transcript)}
             for source, originator in (("exec", "codex_exec"), ("vscode", "codex-tui")):
                 payload = {"source": source, "originator": originator, "thread_source": "user"}
                 transcript.write_text(json.dumps({"type": "session_meta", "payload": payload}))
-                self.assertEqual(self._run_main(raw), 0)
+                self.assertEqual(self._run_main(event), "")
                 if source == "exec":
-                    mock_run.assert_not_called()
-            mock_run.assert_called_once()
+                    self.pbcopy.assert_not_called()
+                    self.git.assert_not_called()
+            self.pbcopy.assert_called_once()
             self.assertEqual(
-                mock_run.call_args.kwargs["input"], f"[repo:demo thread:0199a213]\n{_long_prompt()}"
+                self.pbcopy.call_args.kwargs["input"],
+                f"[repo:demo thread:0199a213]\n{_long_prompt()}",
             )
 
-    @patch.object(hook.subprocess, "run")
-    def test_writes_nothing_to_stdout(self, mock_run: MagicMock) -> None:
-        mock_run.return_value = MagicMock(returncode=0, stderr="")
-        stdout = StringIO()
+    def test_invalid_or_unverified_input_skips_copy(self) -> None:
+        for event in (
+            "not valid json{",
+            "123",
+            USER,
+            {**USER, "prompt": 123},
+            {"prompt": _long_prompt()},
+            {**USER, "prompt": _long_prompt(), "actor": "agent"},
+        ):
+            with self.subTest(event=event):
+                self.assertEqual(self._run_main(event), "")
+                self.pbcopy.assert_not_called()
+                self.git.assert_not_called()
 
-        with redirect_stdout(stdout):
-            self.assertEqual(self._run_main(json.dumps({"prompt": _long_prompt()})), 0)
+    def test_rejected_prompts_never_reach_git_or_pbcopy(self) -> None:
+        notification = _task_notification_prompt()
+        for prompt in (
+            "   ",
+            "x" * (hook.MIN_PROMPT_CHARS - 1),
+            f"review this\n[Pasted Content 123,456 chars]\n```python\n{_long_prompt()}\n```",
+            notification,
+            notification.replace("notifi", f"notifi{OSC_COLOR_RESPONSE}", 1),
+            "[repo:example-with-a-long-project-name thread:01234567]\n[Pasted]",
+            "Go" + " [Pasted]" * 60 + "yes",
+            "[Pasted]\n<send_user_message_question_reply>\n[Pasted]\n</send_user_message_question_reply>",
+        ):
+            with self.subTest(prompt=prompt):
+                self.assertEqual(self._run_main({**USER, "prompt": prompt}), "")
+                self.pbcopy.assert_not_called()
+                self.git.assert_not_called()
 
-        self.assertEqual(stdout.getvalue(), "")
-
-    @patch.object(hook.subprocess, "run")
-    def test_skips_pbcopy_when_prompt_is_short(self, mock_run: MagicMock) -> None:
-        prompt = "x" * (hook.MIN_PROMPT_CHARS - 1)
-
-        self.assertEqual(self._run_main(json.dumps({"prompt": prompt})), 0)
-        mock_run.assert_not_called()
-
-    @patch.object(hook.subprocess, "run")
-    def test_skips_pbcopy_when_prompt_is_short_after_sanitize(self, mock_run: MagicMock) -> None:
-        prompt = (
-            "review this\n"
-            "[Pasted Content 123,456 chars]\n"
-            "```python\n"
-            f"{'x' * hook.MIN_PROMPT_CHARS}\n"
-            "```"
-        )
-
-        self.assertEqual(self._run_main(json.dumps({"prompt": prompt})), 0)
-        mock_run.assert_not_called()
-
-    @patch.object(hook.subprocess, "run")
-    def test_skips_pbcopy_when_empty(self, mock_run: MagicMock) -> None:
-        self.assertEqual(self._run_main(json.dumps({"prompt": "   "})), 0)
-        mock_run.assert_not_called()
-
-    @patch.object(hook.subprocess, "run")
-    def test_skips_pbcopy_when_prompt_missing(self, mock_run: MagicMock) -> None:
-        self.assertEqual(self._run_main(json.dumps({"session_id": "abc"})), 0)
-        mock_run.assert_not_called()
-
-    @patch.object(hook.subprocess, "run")
-    def test_skips_pbcopy_when_prompt_is_not_string(self, mock_run: MagicMock) -> None:
-        self.assertEqual(self._run_main(json.dumps({"prompt": 123})), 0)
-        mock_run.assert_not_called()
-
-    @patch.object(hook.subprocess, "run")
-    def test_skips_pbcopy_for_non_human_source(self, mock_run: MagicMock) -> None:
-        self.assertEqual(
-            self._run_main(json.dumps({"prompt": _long_prompt(), "actor": "agent"})),
-            0,
-        )
-        mock_run.assert_not_called()
-
-    @patch.object(hook.subprocess, "run")
-    def test_copies_user_control_prompt(self, mock_run: MagicMock) -> None:
-        prompt = (
-            "Please stop the broad hunt and return your best current "
-            "UTXO-style findings now. If no BTC/LTC/DASH/DOGE/BCH/ZEC "
-            "addresses meet the high-activity + strong ShapeShift-control "
-            "bar, say that clearly with the best sources checked. No edits."
-        )
-
-        mock_run.return_value = MagicMock(returncode=0, stderr="")
-        self.assertEqual(self._run_main(json.dumps({"prompt": prompt})), 0)
-        mock_run.assert_called_once()
-        self.assertIn(prompt, mock_run.call_args.kwargs["input"])
-
-    @patch.object(hook.subprocess, "run")
-    def test_skips_pbcopy_for_task_notification(self, mock_run: MagicMock) -> None:
-        self.assertEqual(
-            self._run_main(json.dumps({"prompt": _task_notification_prompt()})),
-            0,
-        )
-        mock_run.assert_not_called()
-
-    @patch.object(hook.subprocess, "run")
-    def test_skips_pbcopy_for_control_corrupted_task_notification(
-        self,
-        mock_run: MagicMock,
-    ) -> None:
-        prompt = _task_notification_prompt().replace(
-            "<task-notification>",
-            f"<task-notifi{OSC_COLOR_RESPONSE}cation>",
-            1,
-        )
-
-        self.assertEqual(self._run_main(json.dumps({"prompt": prompt})), 0)
-        mock_run.assert_not_called()
-
-    @patch.object(hook.subprocess, "run")
-    def test_skips_internal_envelopes_and_circadian(self, mock_run: MagicMock) -> None:
+    def test_skips_internal_envelopes_and_circadian(self) -> None:
         for opening in (
             "<send_user_message_question_reply>",
             f"<send_user_message_{OSC_COLOR_RESPONSE}question_reply>",
@@ -592,88 +513,48 @@ class TestMain(unittest.TestCase):
                 with self.subTest(opening=opening, prefix=prefix):
                     prompt = f" {prefix}{opening}\n{_long_prompt()}"
                     self.assertEqual(
-                        self._run_main(json.dumps({"prompt": prompt, "source": "cli"})), 0
+                        self._run_main({**USER, "prompt": prompt, "source": "cli"}), ""
                     )
-                    mock_run.assert_not_called()
+                    self.pbcopy.assert_not_called()
+                    self.git.assert_not_called()
 
-    @patch.object(hook.subprocess, "run")
-    def test_paste_artifacts_never_qualify_as_prose(self, mock_run: MagicMock) -> None:
-        for prompt in (
-            "[repo:example-with-a-long-project-name thread:01234567]\n[Pasted]",
-            "Go" + " [Pasted]" * 60 + "yes",
-            "[Pasted]\n<send_user_message_question_reply>\n[Pasted]\n</send_user_message_question_reply>",
-        ):
-            with self.subTest(prompt=prompt):
-                self.assertEqual(self._run_main(json.dumps({"prompt": prompt})), 0)
-                mock_run.assert_not_called()
+    def test_copies_user_control_prompt(self) -> None:
+        prompt = (
+            "Please stop the broad hunt and return your best current "
+            "UTXO-style findings now. If no BTC/LTC/DASH/DOGE/BCH/ZEC "
+            "addresses meet the high-activity + strong ShapeShift-control "
+            "bar, say that clearly with the best sources checked. No edits."
+        )
+        self.assertEqual(self._run_main({**USER, "prompt": prompt}), "")
+        self.pbcopy.assert_called_once()
+        self.assertIn(prompt, self.pbcopy.call_args.kwargs["input"])
 
-    @patch.object(hook.subprocess, "run")
-    def test_copies_quoted_mentions(self, mock_run: MagicMock) -> None:
+    def test_copies_quoted_mentions(self) -> None:
         prompt = (
             'Explain "You are the unattended repair agent for Circadian" '
             "and the <send_user_message_question_reply> envelope."
         )
-        mock_run.return_value.returncode = 0
-        self.assertEqual(self._run_main(json.dumps({"prompt": prompt})), 0)
+        self.assertEqual(self._run_main({**USER, "prompt": prompt}), "")
         self.assertEqual(
-            mock_run.call_args.kwargs["input"], f"[repo:demo thread:0199a213]\n{prompt}"
+            self.pbcopy.call_args.kwargs["input"], f"[repo:demo thread:0199a213]\n{prompt}"
         )
 
-    @patch.object(hook.subprocess, "run")
-    def test_metadata_failure_copies_sanitized_prompt(self, mock_run: MagicMock) -> None:
-        prompt = _mixed_prompt()
-        mock_run.return_value = MagicMock(returncode=0, stderr="")
-        stderr = StringIO()
+    def test_metadata_failure_copies_sanitized_prompt(self) -> None:
+        with patch.object(hook, "build_metadata_prefix", side_effect=RuntimeError("boom")):
+            stderr = self._run_main({**USER, "prompt": _mixed_prompt()})
+        self.assertEqual(self.pbcopy.call_args.kwargs["input"], _long_prompt())
+        self.assertIn("Warning: metadata prefix failed", stderr)
 
-        with (
-            patch.object(
-                hook,
-                "build_metadata_prefix",
-                side_effect=RuntimeError("boom"),
-            ),
-            patch.object(
-                hook.sys,
-                "stdin",
-                StringIO(json.dumps({"prompt": prompt, "thread_source": "user"})),
-            ),
-            redirect_stderr(stderr),
-            self.assertRaises(SystemExit) as exc_info,
-        ):
-            hook.main()
+    def test_handles_pbcopy_launch_failure(self) -> None:
+        self.pbcopy.side_effect = OSError("pbcopy not found")
+        stderr = self._run_main({**USER, "prompt": _long_prompt()})
+        self.assertIn("Warning: pbcopy failed", stderr)
 
-        self.assertEqual(exc_info.exception.code, 0)
-        self.assertEqual(mock_run.call_args.kwargs["input"], _long_prompt())
-        self.assertIn("Warning: metadata prefix failed", stderr.getvalue())
-
-    @patch.object(hook.subprocess, "run")
-    def test_exits_on_invalid_json(self, mock_run: MagicMock) -> None:
-        self.assertEqual(self._run_main("not valid json{"), 0)
-        mock_run.assert_not_called()
-
-    @patch.object(hook.subprocess, "run")
-    def test_exits_on_non_object_json(self, mock_run: MagicMock) -> None:
-        self.assertEqual(self._run_main("123"), 0)
-        mock_run.assert_not_called()
-
-    @patch.object(hook.subprocess, "run")
-    def test_handles_pbcopy_launch_failure(self, mock_run: MagicMock) -> None:
-        mock_run.side_effect = OSError("pbcopy not found")
-        stderr = StringIO()
-
-        with redirect_stderr(stderr):
-            self.assertEqual(self._run_main(json.dumps({"prompt": _long_prompt()})), 0)
-
-        self.assertIn("Warning: pbcopy failed", stderr.getvalue())
-
-    @patch.object(hook.subprocess, "run")
-    def test_handles_pbcopy_nonzero_exit(self, mock_run: MagicMock) -> None:
-        mock_run.return_value = MagicMock(returncode=1, stderr="nope")
-        stderr = StringIO()
-
-        with redirect_stderr(stderr):
-            self.assertEqual(self._run_main(json.dumps({"prompt": _long_prompt()})), 0)
-
-        self.assertIn("Warning: pbcopy exited 1: nope", stderr.getvalue())
+    def test_handles_pbcopy_nonzero_exit(self) -> None:
+        self.pbcopy.return_value.returncode = 1
+        self.pbcopy.return_value.stderr = "nope"
+        stderr = self._run_main({**USER, "prompt": _long_prompt()})
+        self.assertIn("Warning: pbcopy exited 1: nope", stderr)
 
     def test_debug_appends_raw_stdin(self) -> None:
         raw = json.dumps({"prompt": "debug me"})
