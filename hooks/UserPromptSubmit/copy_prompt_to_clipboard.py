@@ -1,10 +1,8 @@
 #!/usr/bin/env -S uv run python
 """Copy submitted Codex prompts to the macOS clipboard for Raycast history.
 
-This UserPromptSubmit hook copies verified user-session prompts to the clipboard via
-``pbcopy`` so it appears in Raycast's clipboard history. Raw prompts can be
-noisy, so the text is sanitized first: paste/image markers are normalized,
-fenced code blocks are collapsed, and oversized content is bounded.
+Keep interactive prompt prose in Raycast history. Omit marked pastes, images,
+fenced code, long lines and oversized tails.
 
 Codex can add UserPromptSubmit stdout to developer context, so this hook writes
 nothing to stdout. Warnings go to stderr and every error path exits 0 to avoid
@@ -32,17 +30,20 @@ MIN_PROMPT_CHARS = 50
 SHORT_ID_CHARS = 8
 MAX_SESSION_HEADER_BYTES = 1024 * 1024
 
-CLAUDE_PASTE_MARKER_RE = re.compile(
-    r"\[(?:Pasted text|Image|\.\.\.Truncated text) #\d+(?: \+\d+ lines)?\.*\]"
+MARKER_RE = re.compile(
+    r"\[(?:Pasted|code|(?:Pasted text|Image|\.\.\.Truncated text) #\d+(?: \+\d+ lines)?\.*"
+    r"|Pasted Content [\d,]+ chars|codex-clipboard-[^\]\n]*\.png \d+x\d+)\]"
 )
-CODEX_PASTED_CONTENT_RE = re.compile(r"\[Pasted Content [\d,]+ chars\]")
-CODEX_IMAGE_MARKER_RE = re.compile(r"\[codex-clipboard-[^\]\n]*\.png \d+x\d+\]")
+PASTE_BLOCK_RE = re.compile(
+    r'<pasted_content(?:\s+id="([^"\n]*)")?\s*>.*?(?:</pasted_content(?:\s+id="\1")?\s*>|\Z)',
+    re.DOTALL,
+)
 FENCE_RE = re.compile(
-    r"^[ \t]*(`{3,})[^\n]*\n.*?^[ \t]*\1[ \t]*$",
+    r"^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?^[ \t]*\1[ \t]*$",
     re.MULTILINE | re.DOTALL,
 )
 UNTERMINATED_FENCE_RE = re.compile(
-    r"^[ \t]*`{3,}.*\Z",
+    r"^[ \t]*(?:`{3,}|~{3,}).*\Z",
     re.MULTILINE | re.DOTALL,
 )
 BLANK_LINES_RE = re.compile(r"\n{3,}")
@@ -51,11 +52,13 @@ CONTROL_CHARACTER_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 METADATA_VALUE_RE = re.compile(r"[^A-Za-z0-9._/@:-]+")
 UUID_RE = re.compile(r"\b([0-9a-fA-F]{8})-[0-9a-fA-F-]{8,}\b")
 GIT_REMOTE_PATH_RE = re.compile(r"[:/]([^/:]+?)(?:\.git)?/?$")
-AGENT_NOTIFICATION_RE = re.compile(
+CLIPBOARD_PREFIX_RE = re.compile(
+    r"\A\s*\[repo:[^\]\n]+ (?:session|thread|ref):[^\]\n]+\]\s*", re.IGNORECASE
+)
+GENERATED_PROMPT_RE = re.compile(
     r"\A\s*"
-    r"(?:\[(?=[^\]\n]*\brepo:)(?=[^\]\n]*\b(?:session|thread|ref):)"
-    r"[^\]\n]+\]\s*)?"
-    r"<(?:subagent_notification|task-notification)(?=[\s>])",
+    r"(?:<(?:subagent_notification|task-notification|send_user_message_question_reply)(?=[\s>])"
+    r"|You are the unattended repair agent for Circadian\b)",
     re.IGNORECASE,
 )
 
@@ -81,6 +84,7 @@ NESTED_METADATA_KEYS = ("thread", "session", "conversation", "turn", "workspace"
 PROMPT_SOURCE_KEYS = (
     "actor",
     "author",
+    "client",
     "event_source",
     "eventSource",
     "origin",
@@ -98,46 +102,8 @@ PROMPT_SOURCE_KEYS = (
     "threadSource",
 )
 NESTED_SOURCE_KEYS = (*NESTED_METADATA_KEYS, "message", "metadata")
-NON_HUMAN_SOURCE_VALUES = {
-    "agent",
-    "assistant",
-    "codex-agent",
-    "delegated_subagent",
-    "developer",
-    "internal",
-    "multi_agent",
-    "multi_agent_v1",
-    "multi_agent_v2",
-    "subagent",
-    "system",
-    "tool",
-    "worker",
-}
-NON_HUMAN_SOURCE_PARTS = ("multi_agent", "subagent", "delegated_subagent")
-
-
-def _collapse_size(text: str) -> str:
-    """Collapse oversized content without losing the useful prompt head.
-
-    A bounded head is cut only at line boundaries — never mid-word.
-    """
-    lines = ["[Pasted]" if len(line) > LONG_LINE_CHARS else line for line in text.split("\n")]
-    text = "\n".join(lines)
-
-    if len(lines) <= MAX_LINES and len(text) <= MAX_CHARS:
-        return text
-
-    head_lines: list[str] = []
-    head_chars = 0
-    for line in lines[:MAX_LINES]:
-        added = len(line) + (1 if head_lines else 0)  # +1 for the joining newline
-        if head_lines and head_chars + added > MAX_CHARS:
-            break
-        head_lines.append(line)
-        head_chars += added
-
-    head = "\n".join(head_lines).rstrip()
-    return f"{head} … [Pasted]"
+INTERACTIVE_SOURCES = ("cli", "vscode")
+INTERACTIVE_CLIENTS = ("codex-tui", "codex_cli_rs", "codex_vscode", "Codex Desktop")
 
 
 def _strip_terminal_controls(text: str) -> str:
@@ -147,92 +113,62 @@ def _strip_terminal_controls(text: str) -> str:
 
 
 def sanitize_prompt(prompt: str) -> str:
-    """Sanitize a submitted prompt for clipboard history."""
-    text = _strip_terminal_controls(prompt)
-    text = CLAUDE_PASTE_MARKER_RE.sub("Pasted", text)
-    text = CODEX_PASTED_CONTENT_RE.sub("Pasted", text)
-    text = CODEX_IMAGE_MARKER_RE.sub("Pasted", text)
-    text = FENCE_RE.sub("[code]", text)
-    text = UNTERMINATED_FENCE_RE.sub("[code]", text)
-    text = BLANK_LINES_RE.sub("\n\n", text).strip()
-    if not text:
-        return ""
-    text = _collapse_size(text)
-    text = BLANK_LINES_RE.sub("\n\n", text)
-    return text.strip()
-
-
-def _strip_pasted_and_code(prompt: str) -> str:
-    """Remove pasted content and code blocks, leaving only typed prose."""
-    text = _strip_terminal_controls(prompt)
-    text = CLAUDE_PASTE_MARKER_RE.sub("", text)
-    text = CODEX_PASTED_CONTENT_RE.sub("", text)
-    text = CODEX_IMAGE_MARKER_RE.sub("", text)
+    """Keep only prose, cutting the bounded head at whole-line boundaries."""
+    text = _strip_terminal_controls(prompt).replace("\r\n", "\n").replace("\r", "\n")
+    text = PASTE_BLOCK_RE.sub("", text)
+    text = MARKER_RE.sub("", text)
     text = FENCE_RE.sub("", text)
     text = UNTERMINATED_FENCE_RE.sub("", text)
-    kept = [line for line in text.split("\n") if len(line) <= LONG_LINE_CHARS]
-    return "\n".join(kept).strip()
+    text = CLIPBOARD_PREFIX_RE.sub("", text)
+    # Check before a long line can hide the opening tag, and again after trimming.
+    if GENERATED_PROMPT_RE.match(text):
+        return ""
+    text = "\n".join(line.rstrip() for line in text.split("\n") if len(line) <= LONG_LINE_CHARS)
+    text = BLANK_LINES_RE.sub("\n\n", text).strip()
+    if GENERATED_PROMPT_RE.match(text):
+        return ""
 
-
-def _should_copy_prompt(prompt: str) -> bool:
-    """Return whether the typed prose is long enough to keep in history.
-
-    The minimum-length threshold is measured only after pasted content and code
-    blocks are stripped out, so a short message wrapped around a large paste is
-    not kept just because the paste inflates the character count.
-    """
-    return len(_strip_pasted_and_code(prompt)) >= MIN_PROMPT_CHARS
-
-
-def _metadata_strings(data: dict[str, Any], keys: tuple[str, ...]) -> list[str]:
-    """Return non-empty string metadata values at top level or one level deep."""
-    values = []
-    for key in keys:
-        value = data.get(key)
-        if isinstance(value, str) and value.strip():
-            values.append(value.strip())
-
-    for parent_key in NESTED_SOURCE_KEYS:
-        parent = data.get(parent_key)
-        if not isinstance(parent, dict):
-            continue
-        for key in keys:
-            value = parent.get(key)
-            if isinstance(value, str) and value.strip():
-                values.append(value.strip())
-
-    return values
+    lines = text.split("\n", MAX_LINES)[:MAX_LINES]
+    head = "\n".join(lines)
+    if len(head) > MAX_CHARS:
+        head = head[: MAX_CHARS + 1].rsplit("\n", 1)[0]
+    return head.rstrip()
 
 
 def _has_non_human_source(data: dict[str, Any]) -> bool:
-    """Return whether hook metadata identifies an internal/agent prompt source."""
-    if data.get("agent_id"):
-        return True
-    for key in ("source", "thread_source"):
-        value = data.get(key)
-        if isinstance(value, dict) and "subagent" in value:
+    """Reject conflicting provenance even when the thread belongs to a user."""
+    for record in (data, *(data.get(key) for key in NESTED_SOURCE_KEYS)):
+        if not isinstance(record, dict):
+            continue
+        if record.get("agent_id") is not None or record.get("agentId") is not None:
             return True
-    for value in _metadata_strings(data, PROMPT_SOURCE_KEYS):
-        normalized = _safe_metadata_value(value, 64).lower()
-        if normalized in NON_HUMAN_SOURCE_VALUES:
-            return True
-        if any(part in normalized for part in NON_HUMAN_SOURCE_PARTS):
-            return True
+        for key in PROMPT_SOURCE_KEYS:
+            if key not in record:
+                continue
+            value = record[key]
+            if key in ("originator", "client"):
+                if value not in INTERACTIVE_CLIENTS:
+                    return True
+            elif key in ("thread_source", "threadSource", "role", "actor", "author", "sender"):
+                if value != "user":
+                    return True
+            elif value not in (*INTERACTIVE_SOURCES, "codex", "user", "human", "interactive"):
+                return True
     return False
 
 
 def _is_user_session(data: dict[str, Any]) -> bool:
     """Verify session provenance before writing to the clipboard.
 
-    Codex 0.167.0 records subagent provenance in the transcript header even when
-    UserPromptSubmit omits it. Read only that bounded header, never the history.
+    Codex exec also records thread_source=user. Require an interactive source
+    in the bounded transcript header whenever a transcript is supplied.
     Unknown provenance skips the clipboard write without blocking the prompt.
     """
     if _has_non_human_source(data):
         return False
 
     transcript = data.get("transcript_path")
-    if transcript:
+    if transcript is not None:
         if not isinstance(transcript, str):
             return False
         try:
@@ -244,7 +180,7 @@ def _is_user_session(data: dict[str, Any]) -> bool:
             if len(header) > MAX_SESSION_HEADER_BYTES:
                 return False
             record = json.loads(header)
-        except (OSError, ValueError, UnicodeError):
+        except (OSError, ValueError, RecursionError):
             return False
         if not isinstance(record, dict) or record.get("type") != "session_meta":
             return False
@@ -252,14 +188,9 @@ def _is_user_session(data: dict[str, Any]) -> bool:
         if not isinstance(data, dict) or _has_non_human_source(data):
             return False
 
-    return data.get("thread_source") == "user" or data.get("source") in ("cli", "vscode")
+        return data.get("source") in INTERACTIVE_SOURCES
 
-
-def _should_skip_prompt_event(prompt: str, data: dict[str, Any]) -> bool:
-    """Return whether this event lacks user provenance or is a notification."""
-    if AGENT_NOTIFICATION_RE.match(_strip_terminal_controls(prompt)):
-        return True
-    return not _is_user_session(data)
+    return data.get("thread_source") == "user" or data.get("source") in INTERACTIVE_SOURCES
 
 
 def _first_string(data: dict[str, Any], keys: tuple[str, ...]) -> str:
@@ -374,14 +305,18 @@ def build_metadata_prefix(data: dict[str, Any]) -> str:
 
 def format_clipboard_prompt(prompt: str, data: dict[str, Any]) -> str:
     """Sanitize a prompt and prepend compact source metadata."""
-    if _should_skip_prompt_event(prompt, data):
+    if not _is_user_session(data):
         return ""
 
     text = sanitize_prompt(prompt)
-    if not text or not _should_copy_prompt(prompt):
+    if len(" ".join(text.split())) < MIN_PROMPT_CHARS:
         return ""
 
-    prefix = build_metadata_prefix(data)
+    try:
+        prefix = build_metadata_prefix(data)
+    except Exception as exc:  # noqa: BLE001 - hook must fail open.
+        print(f"Warning: metadata prefix failed: {exc}", file=sys.stderr)
+        return text
     return f"{prefix}\n{text}" if prefix else text
 
 
@@ -416,15 +351,7 @@ def main() -> None:
     prompt = data.get("prompt", "")
     if not isinstance(prompt, str):
         sys.exit(0)
-    if _should_skip_prompt_event(prompt, data):
-        sys.exit(0)
-
-    try:
-        text = format_clipboard_prompt(prompt, data)
-    except Exception as exc:  # noqa: BLE001 - hook must fail open.
-        print(f"Warning: metadata prefix failed: {exc}", file=sys.stderr)
-        sanitized = sanitize_prompt(prompt)
-        text = sanitized if _should_copy_prompt(prompt) else ""
+    text = format_clipboard_prompt(prompt, data)
     if not text:
         sys.exit(0)
 

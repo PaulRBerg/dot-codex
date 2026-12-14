@@ -78,18 +78,15 @@ Active hooks:
   `ai-notify codex`, which checks the client that submitted the turn. Only recognized interactive clients can send
   desktop alerts.
 
-The clipboard hook excludes subagent sessions using hook metadata and the first `session_meta` transcript record. If
-provenance is missing, unreadable, or unknown, it skips copying without blocking prompt submission. The transcript
-format is an implementation detail verified with Codex CLI 0.167.0, so recheck this filter after format changes.
-Internal notification envelopes are also excluded. Prompt wording alone does not identify a subagent.
+The clipboard hook checks submission metadata and the transcript's first `session_meta` record (1 MiB limit). Codex CLI
+0.177.4 reports `thread_source=user` even for unattended `codex exec` runs, so a transcript must identify a `cli` or
+`vscode` session. Without a transcript path, the hook accepts those sources or an explicit user thread. Conflicting
+metadata, unreadable headers, internal notifications, question replies and Circadian's unattended repair prompt all skip
+copying.
 
-The clipboard hook sanitizes noisy prompt content before copying:
-
-- A compact metadata prefix such as `[repo:dot-codex thread:0199a213]` is prepended for provenance.
-- Claude/Codex paste and image markers are normalized to `Pasted`.
-- Fenced code blocks are collapsed to `[code]`, including unterminated fences.
-- Long lines and over-cap prompts are bounded with `[Pasted]`.
-- Blank lines are squeezed; empty sanitized prompts skip `pbcopy`.
+The hook removes marked pastes and images, fenced code and lines over 400 characters. It squeezes blank lines and keeps
+complete lines up to 150 lines or 8,000 characters. At least 50 characters must remain before the hook adds a prefix
+such as `[repo:dot-codex thread:0199a213]`. Unmarked pasted prose can look identical to typed text.
 
 The hook writes nothing to stdout. Warnings go to stderr and all failures exit 0 so prompt submission continues.
 

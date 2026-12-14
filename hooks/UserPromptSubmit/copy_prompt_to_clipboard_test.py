@@ -20,6 +20,14 @@ def _long_prompt() -> str:
     return "x" * hook.MIN_PROMPT_CHARS
 
 
+def _mixed_prompt() -> str:
+    return (
+        f"{_long_prompt()}\n[Pasted]\n[code]\n[Image #1]\n"
+        f'<pasted_content id="2">hidden</pasted_content id="2">\n'
+        f"```\nhidden\n```\n{'z' * 401}"
+    )
+
+
 def _task_notification_prompt() -> str:
     return (
         "[repo:prb-finance session:3f017750]\n"
@@ -43,59 +51,71 @@ class TestSanitizePrompt(unittest.TestCase):
     def test_preserves_non_ascii(self) -> None:
         self.assertEqual(hook.sanitize_prompt("café — 日本語 → ✓"), "café — 日本語 → ✓")
 
-    def test_normalizes_claude_markers(self) -> None:
-        cases = {
-            "[Pasted text #1 +50 lines]": "Pasted",
-            "see [Image #2] here": "see Pasted here",
-            "[...Truncated text #3 +9 lines...]": "Pasted",
-        }
+    def test_removes_markers(self) -> None:
+        for marker in (
+            "[Pasted]",
+            "[code]",
+            "[Pasted text #1 +50 lines]",
+            "[Image #2]",
+            "[...Truncated text #3 +9 lines...]",
+            "[Pasted Content 123 chars]",
+            "[Pasted Content 1,234 chars]",
+            "[codex-clipboard-abc123.png 640x480]",
+        ):
+            with self.subTest(marker=marker):
+                self.assertEqual(hook.sanitize_prompt(f"before{marker}after"), "beforeafter")
 
-        for prompt, expected in cases.items():
-            with self.subTest(prompt=prompt):
-                self.assertEqual(hook.sanitize_prompt(prompt), expected)
+    def test_strips_pasted_blocks(self) -> None:
+        for closing in ('</pasted_content id="1">', "</pasted_content>"):
+            with self.subTest(closing=closing):
+                prompt = f'before\n<pasted_content id="1">\n{_long_prompt()}\n{closing}\nafter'
+                self.assertEqual(hook.sanitize_prompt(prompt), "before\n\nafter")
+        self.assertEqual(hook.sanitize_prompt('before<pasted_content id="2">hidden'), "before")
 
-    def test_normalizes_codex_markers(self) -> None:
-        cases = {
-            "[Pasted Content 123 chars]": "Pasted",
-            "[Pasted Content 1,234 chars]": "Pasted",
-            "see [codex-clipboard-abc123.png 640x480] here": "see Pasted here",
-        }
-
-        for prompt, expected in cases.items():
-            with self.subTest(prompt=prompt):
-                self.assertEqual(hook.sanitize_prompt(prompt), expected)
+    def test_paste_only_ends_at_its_own_closing_id(self) -> None:
+        prompt = (
+            'before<pasted_content id="1">example </pasted_content id="2">'
+            'still pasted</pasted_content id="1">after'
+        )
+        self.assertEqual(hook.sanitize_prompt(prompt), "beforeafter")
 
     def test_strips_triple_backtick_fence(self) -> None:
         result = hook.sanitize_prompt("before\n```ts\nconst x = 1;\n```\nafter")
 
-        self.assertEqual(result, "before\n[code]\nafter")
+        self.assertEqual(result, "before\n\nafter")
         self.assertNotIn("const x", result)
 
     def test_strips_quad_backtick_fence(self) -> None:
         result = hook.sanitize_prompt("````md\n```\nnested\n```\n````")
 
-        self.assertEqual(result, "[code]")
+        self.assertEqual(result, "")
         self.assertNotIn("nested", result)
 
     def test_strips_unterminated_fence(self) -> None:
         result = hook.sanitize_prompt("see this:\n```python\nimport os\nprint(os)")
 
-        self.assertEqual(result, "see this:\n[code]")
+        self.assertEqual(result, "see this:")
         self.assertNotIn("import os", result)
 
-    def test_collapses_long_line(self) -> None:
+    def test_omits_long_line(self) -> None:
         long_line = "x" * (hook.LONG_LINE_CHARS + 1)
 
-        self.assertEqual(hook.sanitize_prompt(long_line), "[Pasted]")
+        self.assertEqual(hook.sanitize_prompt(long_line), "")
 
-    def test_collapses_over_cap_prompt(self) -> None:
+    def test_omits_over_cap_tail(self) -> None:
         prompt = "\n".join(f"line{i}" for i in range(hook.MAX_LINES + 1))
         result = hook.sanitize_prompt(prompt)
 
-        self.assertTrue(result.endswith("[Pasted]"))
+        self.assertEqual(result, prompt.rsplit("\n", 1)[0])
         self.assertIn("line0", result)
         self.assertIn(f"line{hook.MAX_LINES - 1}", result)
         self.assertNotIn(f"line{hook.MAX_LINES}", result)
+
+    def test_omits_over_cap_characters_on_line_boundary(self) -> None:
+        line = "x" * hook.LONG_LINE_CHARS
+        count = (hook.MAX_CHARS + 1) // (len(line) + 1)
+        prompt = "\n".join([line] * (count + 1))
+        self.assertEqual(hook.sanitize_prompt(prompt), "\n".join([line] * count))
 
     def test_squeezes_blank_lines(self) -> None:
         self.assertEqual(hook.sanitize_prompt("a\n\n\n\n\nb"), "a\n\nb")
@@ -306,6 +326,15 @@ class TestSessionProvenance(unittest.TestCase):
         cases = [
             ({"source": "vscode", "thread_source": "user"}, True),
             ({"source": "cli"}, True),
+            ({"source": "cli", "originator": "codex_cli_rs"}, True),
+            ({"source": "vscode", "originator": "codex-tui", "thread_source": "user"}, True),
+            ({"source": "exec", "originator": "codex_exec", "thread_source": "user"}, False),
+            ({"source": "exec", "thread_source": "user"}, False),
+            ({"source": "cli", "originator": "codex_exec", "thread_source": "user"}, False),
+            ({"source": "cli", "thread_source": "automation"}, False),
+            ({"source": "vscode", "originator": "unknown"}, False),
+            ({"source": "unknown", "thread_source": "user"}, False),
+            ({"thread_source": "user"}, False),
             ({"thread_source": "subagent"}, False),
             ({"source": {"subagent": {"thread_spawn": {"parent_thread_id": "parent"}}}}, False),
             ({"source": {"subagent": "review"}}, False),
@@ -355,6 +384,27 @@ class TestSessionProvenance(unittest.TestCase):
             with self.subTest(metadata=metadata):
                 self.assertFalse(hook._is_user_session({"thread_source": "user", **metadata}))
 
+    def test_negative_hook_metadata_overrides_interactive_header(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            transcript = Path(directory) / "rollout.jsonl"
+            transcript.write_text(
+                json.dumps({"type": "session_meta", "payload": {"source": "cli"}})
+            )
+            for metadata in (
+                {"source": "exec"},
+                {"originator": "codex_exec"},
+                {"client": "codex-exec"},
+                {"thread_source": "automation"},
+                {"message": {"role": "assistant"}},
+                {"metadata": {"source": "scheduled"}},
+            ):
+                with self.subTest(metadata=metadata):
+                    data = {"thread_source": "user", **metadata}
+                    self.assertFalse(hook._is_user_session(data))
+                    self.assertFalse(
+                        hook._is_user_session({**data, "transcript_path": str(transcript)})
+                    )
+
     def test_subagent_transcript_never_reaches_pbcopy_or_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             transcript = Path(directory) / "rollout.jsonl"
@@ -379,14 +429,14 @@ class TestSessionProvenance(unittest.TestCase):
             with (
                 patch.object(hook.sys, "stdin", StringIO(json.dumps(data))),
                 patch.object(
-                    hook, "format_clipboard_prompt", side_effect=RuntimeError("boom")
-                ) as formatter,
+                    hook, "build_metadata_prefix", side_effect=RuntimeError("boom")
+                ) as prefix,
                 patch.object(hook.subprocess, "run") as pbcopy,
                 self.assertRaises(SystemExit) as result,
             ):
                 hook.main()
             self.assertEqual(result.exception.code, 0)
-            formatter.assert_not_called()
+            prefix.assert_not_called()
             pbcopy.assert_not_called()
 
 
@@ -414,7 +464,7 @@ class TestMain(unittest.TestCase):
 
     @patch.object(hook.subprocess, "run")
     def test_copies_sanitized_prompt(self, mock_run: MagicMock) -> None:
-        prompt = _long_prompt()
+        prompt = _mixed_prompt()
         mock_run.return_value = MagicMock(returncode=0, stderr="")
 
         self.assertEqual(self._run_main(json.dumps({"prompt": prompt})), 0)
@@ -422,8 +472,25 @@ class TestMain(unittest.TestCase):
         self.assertEqual(mock_run.call_args.args[0], [hook.PBCOPY])
         self.assertEqual(
             mock_run.call_args.kwargs["input"],
-            f"[repo:demo thread:0199a213]\n{prompt}",
+            f"[repo:demo thread:0199a213]\n{_long_prompt()}",
         )
+
+    @patch.object(hook.subprocess, "run")
+    def test_only_interactive_header_reaches_pbcopy(self, mock_run: MagicMock) -> None:
+        mock_run.return_value.returncode = 0
+        with tempfile.TemporaryDirectory() as directory:
+            transcript = Path(directory) / "rollout.jsonl"
+            raw = json.dumps({"prompt": _mixed_prompt(), "transcript_path": str(transcript)})
+            for source, originator in (("exec", "codex_exec"), ("vscode", "codex-tui")):
+                payload = {"source": source, "originator": originator, "thread_source": "user"}
+                transcript.write_text(json.dumps({"type": "session_meta", "payload": payload}))
+                self.assertEqual(self._run_main(raw), 0)
+                if source == "exec":
+                    mock_run.assert_not_called()
+            mock_run.assert_called_once()
+            self.assertEqual(
+                mock_run.call_args.kwargs["input"], f"[repo:demo thread:0199a213]\n{_long_prompt()}"
+            )
 
     @patch.object(hook.subprocess, "run")
     def test_writes_nothing_to_stdout(self, mock_run: MagicMock) -> None:
@@ -515,8 +582,46 @@ class TestMain(unittest.TestCase):
         mock_run.assert_not_called()
 
     @patch.object(hook.subprocess, "run")
+    def test_skips_internal_envelopes_and_circadian(self, mock_run: MagicMock) -> None:
+        for opening in (
+            "<send_user_message_question_reply>",
+            f"<send_user_message_{OSC_COLOR_RESPONSE}question_reply>",
+            "You are the unattended repair agent for Circadian.",
+        ):
+            for prefix in ("", "[repo:demo thread:abcd1234]\n"):
+                with self.subTest(opening=opening, prefix=prefix):
+                    prompt = f" {prefix}{opening}\n{_long_prompt()}"
+                    self.assertEqual(
+                        self._run_main(json.dumps({"prompt": prompt, "source": "cli"})), 0
+                    )
+                    mock_run.assert_not_called()
+
+    @patch.object(hook.subprocess, "run")
+    def test_paste_artifacts_never_qualify_as_prose(self, mock_run: MagicMock) -> None:
+        for prompt in (
+            "[repo:example-with-a-long-project-name thread:01234567]\n[Pasted]",
+            "Go" + " [Pasted]" * 60 + "yes",
+            "[Pasted]\n<send_user_message_question_reply>\n[Pasted]\n</send_user_message_question_reply>",
+        ):
+            with self.subTest(prompt=prompt):
+                self.assertEqual(self._run_main(json.dumps({"prompt": prompt})), 0)
+                mock_run.assert_not_called()
+
+    @patch.object(hook.subprocess, "run")
+    def test_copies_quoted_mentions(self, mock_run: MagicMock) -> None:
+        prompt = (
+            'Explain "You are the unattended repair agent for Circadian" '
+            "and the <send_user_message_question_reply> envelope."
+        )
+        mock_run.return_value.returncode = 0
+        self.assertEqual(self._run_main(json.dumps({"prompt": prompt})), 0)
+        self.assertEqual(
+            mock_run.call_args.kwargs["input"], f"[repo:demo thread:0199a213]\n{prompt}"
+        )
+
+    @patch.object(hook.subprocess, "run")
     def test_metadata_failure_copies_sanitized_prompt(self, mock_run: MagicMock) -> None:
-        prompt = _long_prompt()
+        prompt = _mixed_prompt()
         mock_run.return_value = MagicMock(returncode=0, stderr="")
         stderr = StringIO()
 
@@ -537,7 +642,7 @@ class TestMain(unittest.TestCase):
             hook.main()
 
         self.assertEqual(exc_info.exception.code, 0)
-        self.assertEqual(mock_run.call_args.kwargs["input"], prompt)
+        self.assertEqual(mock_run.call_args.kwargs["input"], _long_prompt())
         self.assertIn("Warning: metadata prefix failed", stderr.getvalue())
 
     @patch.object(hook.subprocess, "run")
