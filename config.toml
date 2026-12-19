@@ -217,10 +217,11 @@ notify = [
 [mcp_servers.node_repl.env]
   BROWSER_USE_AVAILABLE_BACKENDS = ""
   BROWSER_USE_CODEX_APP_BUILD_FLAVOR = "prod"
-  BROWSER_USE_CODEX_APP_VERSION = "26.1204.51411"
+  BROWSER_USE_CODEX_APP_VERSION = "26.1215.22330"
   BROWSER_USE_TINYSKY_ENABLED = "1"
   CODEX_CLI_PATH = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
   CODEX_HOME = "/Users/prb/.codex"
+  NODE_REPL_ENABLE_AUDIO = "1"
   NODE_REPL_INSTRUCTIONS_USE_CASE_COMPUTER_USE = ""
   NODE_REPL_LAZY_TRUSTED_WORKER = "0"
   NODE_REPL_NATIVE_PIPE_CONNECT_TIMEOUT_MS = "1000"
@@ -228,7 +229,9 @@ notify = [
   NODE_REPL_NODE_PATH = "/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node"
   NODE_REPL_TRUSTED_CODE_PATHS = "/Users/prb/.codex:/Applications/ChatGPT.app/Contents/Resources/cua_node/lib/node_modules"
   NODE_REPL_TRUSTED_SERVICES = '{"sky":"@oai/sky/service"}'
+  SKY_AUDIO_MODEL_ALLOWLIST = '["gpt-6.3-astra"]'
   SKY_CUA_SERVICE_PATH = "/Users/prb/.codex/computer-use/Codex Computer Use.app"
+  SKY_ENABLE_AUDIO = "1"
 
 # ---------------------------------------------------------------------------- #
 #                                    Notice                                    #
