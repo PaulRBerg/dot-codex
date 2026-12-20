@@ -14,7 +14,7 @@ model_reasoning_effort = "xhigh"
 plan_mode_reasoning_effort = "max"
 project_doc_max_bytes = 65536
 sandbox_mode = "danger-full-access"
-service_tier = "default"
+service_tier = "fast"
 suppress_unstable_features_warning = true
 web_search = "live"
 
@@ -217,7 +217,7 @@ notify = [
 [mcp_servers.node_repl.env]
   BROWSER_USE_AVAILABLE_BACKENDS = ""
   BROWSER_USE_CODEX_APP_BUILD_FLAVOR = "prod"
-  BROWSER_USE_CODEX_APP_VERSION = "26.1215.22330"
+  BROWSER_USE_CODEX_APP_VERSION = "26.1215.41732"
   BROWSER_USE_TINYSKY_ENABLED = "1"
   CODEX_CLI_PATH = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
   CODEX_HOME = "/Users/prb/.codex"
@@ -469,6 +469,7 @@ notify = [
   copy_on_select = "always"
   fullscreen_transcript = true
   notifications = false
+  recap_2026_seen = true
   screen_reader_detection_done = true
   show_tooltips = false
   status_line = [
@@ -732,6 +733,9 @@ notify = [
   trust_level = "trusted"
 
 [projects."/Users/prb/projects/socials"]
+  trust_level = "trusted"
+
+[projects."/Users/prb/work/politics"]
   trust_level = "trusted"
 
 [mcp_servers.prb-life]
