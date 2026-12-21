@@ -729,13 +729,13 @@ notify = [
 [projects."/Users/prb/projects/psihedelice"]
   trust_level = "trusted"
 
-[projects."/Users/prb/projects/dezincriminare"]
+[projects."/Users/prb/work/politics/dezincriminare"]
   trust_level = "trusted"
 
 [projects."/Users/prb/projects/socials"]
   trust_level = "trusted"
 
-[projects."/Users/prb/work/politics"]
+[projects."/Users/prb/work/politics/comms"]
   trust_level = "trusted"
 
 [mcp_servers.prb-life]
