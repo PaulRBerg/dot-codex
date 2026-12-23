@@ -203,11 +203,6 @@ notify = [
   args = ["mcpbridge"]
   command = "xcrun"
 
-[mcp_servers.serena]
-  args = ["--context=codex"]
-  command = "/Users/prb/projects/agent-skills/mcp/serena.sh"
-  startup_timeout_sec = 15.0
-
 [mcp_servers.node_repl]
   args = []
   command = "/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node_repl"

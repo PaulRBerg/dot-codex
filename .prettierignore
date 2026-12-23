@@ -1,6 +1,5 @@
 # runtime state
 .cache/
-.serena/
 plans/
 
 # synced files
