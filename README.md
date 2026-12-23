@@ -69,6 +69,10 @@ Active hooks:
   `/usr/bin/pbcopy` so Raycast clipboard history keeps a searchable prompt log.
 - `ai-coord hook codex`: tracks Codex lifecycle, presence, work ownership, messages, and repository findings in the
   shared [`ai-coord`](https://github.com/PaulRBerg/agent-skills/tree/main/toolkit/coord) ledger used by Claude Code.
+  Because forks share the root session ID but have separate transcript paths, the `SessionStart` matcher
+  (`startup|resume|clear`) intentionally excludes them so a fork's `SessionEnd` cannot release root work
+  ([Codex app server docs](https://learn.chatgpt.com/docs/app-server)). When no root transcript termination anchor is
+  available, cleanup relies on explicit `ai-coord done` or confirmed process death.
 - `hooks/PreToolUse/git_guard.py`: denies git commands that sweep other agents' shared-worktree work (bare `git stash`,
   `git add -A`/`.`, `git commit -a`, `git checkout .`, `git restore .`, `git reset --hard`, `git clean`, autostash) with
   options in any order, and force pushes outside the `git push [origin] <force-flag>` forms that `rules/git.rules`
