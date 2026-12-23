@@ -1,11 +1,4 @@
 [
-  "clear",
-  "model",
-  "clear",
-  "copy",
-  "copy",
-  "clear",
-  "compact",
   "compact",
   "compact",
   "compact",
@@ -47,5 +40,13 @@
   "clear",
   "clear",
   "clear",
-  "clear"
+  "clear",
+  "clear",
+  "clear",
+  "model",
+  "model",
+  "clear",
+  "clear",
+  "copy",
+  "model"
 ]
