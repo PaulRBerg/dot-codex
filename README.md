@@ -85,8 +85,9 @@ Active hooks:
 The clipboard hook checks submission metadata and the transcript's first `session_meta` record (1 MiB limit). Codex CLI
 0.177.4 reports `thread_source=user` even for unattended `codex exec` runs, so a transcript must identify a `cli` or
 `vscode` session. Without a transcript path, the hook accepts those sources or an explicit user thread. Conflicting
-metadata, unreadable headers, internal notifications, question replies and Circadian's unattended repair prompt all skip
-copying.
+metadata, unreadable headers, internal notifications, question replies, generated envelopes (heartbeats, delegations,
+message board notifications and automation messages), shared multi-user message envelopes with unverified local
+provenance, and Circadian's unattended repair prompt all skip copying.
 
 The hook removes marked pastes and images, fenced code and lines over 400 characters. It squeezes blank lines and keeps
 complete lines up to 150 lines or 8,000 characters. At least 50 characters must remain before the hook adds a prefix

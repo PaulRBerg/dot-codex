@@ -507,6 +507,13 @@ class TestMain(unittest.TestCase):
         for opening in (
             "<send_user_message_question_reply>",
             f"<send_user_message_{OSC_COLOR_RESPONSE}question_reply>",
+            "<heartbeat>",
+            "<codex_delegation>",
+            "<agent_message_board_notification>",
+            "<realtime_delegation>",
+            "<codex_automation_message>",
+            "<codex_multi_user_message>",
+            '<codex_multi_user_message sender="example">',
             "You are the unattended repair agent for Circadian.",
         ):
             for prefix in ("", "[repo:demo thread:abcd1234]\n"):
@@ -532,7 +539,17 @@ class TestMain(unittest.TestCase):
     def test_copies_quoted_mentions(self) -> None:
         prompt = (
             'Explain "You are the unattended repair agent for Circadian" '
-            "and the <send_user_message_question_reply> envelope."
+            "and the <send_user_message_question_reply>, <heartbeat> and "
+            "<codex_multi_user_message> envelopes."
+        )
+        self.assertEqual(self._run_main({**USER, "prompt": prompt}), "")
+        self.assertEqual(
+            self.pbcopy.call_args.kwargs["input"], f"[repo:demo thread:0199a213]\n{prompt}"
+        )
+
+    def test_copies_similar_tag(self) -> None:
+        prompt = (
+            "<heartbeat_status>Please review this example of the status API.</heartbeat_status>"
         )
         self.assertEqual(self._run_main({**USER, "prompt": prompt}), "")
         self.assertEqual(

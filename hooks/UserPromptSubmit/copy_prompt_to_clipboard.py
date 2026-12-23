@@ -52,7 +52,9 @@ CLIPBOARD_PREFIX_RE = re.compile(
 )
 GENERATED_PROMPT_RE = re.compile(
     r"\A\s*"
-    r"(?:<(?:subagent_notification|task-notification|send_user_message_question_reply)(?=[\s>])"
+    r"(?:<(?:subagent_notification|task-notification|send_user_message_question_reply"
+    r"|heartbeat|codex_delegation|agent_message_board_notification|realtime_delegation"
+    r"|codex_automation_message|codex_multi_user_message)(?=[\s>])"
     r"|You are the unattended repair agent for Circadian\b)",
     re.IGNORECASE,
 )
