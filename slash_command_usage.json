@@ -1,7 +1,6 @@
 [
   "compact",
   "compact",
-  "compact",
   "model",
   "agents",
   "copy",
@@ -48,5 +47,6 @@
   "clear",
   "clear",
   "copy",
-  "model"
+  "model",
+  "compact"
 ]
