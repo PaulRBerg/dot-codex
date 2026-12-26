@@ -5,6 +5,7 @@ UserPromptSubmit sends stdout to the model. Keep it empty, warn on stderr,
 and exit successfully even if the clipboard is unavailable.
 """
 
+import ctypes
 import hashlib
 import json
 import os
@@ -24,6 +25,30 @@ MIN_PROMPT_CHARS = 50
 SHORT_ID_CHARS = 8
 MAX_LABEL_CHARS = 32
 MAX_SESSION_HEADER_BYTES = 1024 * 1024
+MAX_PARENT_HOPS = 6
+CODEX_VALUE_OPTIONS = {
+    "-c",
+    "--config",
+    "--enable",
+    "--disable",
+    "--remote",
+    "--remote-auth-token-env",
+    "--env",
+    "-i",
+    "--image",
+    "-m",
+    "--model",
+    "--local-provider",
+    "-p",
+    "--profile",
+    "-s",
+    "--sandbox",
+    "-C",
+    "--cd",
+    "--add-dir",
+    "-a",
+    "--ask-for-approval",
+}
 
 MARKER_RE = re.compile(
     r"\[(?:Pasted|code|(?:Pasted text|Image|\.\.\.Truncated text) #\d+(?: \+\d+ lines)?\.*"
@@ -174,6 +199,62 @@ def _is_user_session(data: dict[str, Any]) -> bool:
     )
 
 
+def _codex_args(pid: int) -> Iterator[str]:
+    """Read only the nearest Codex argv. ps flattens spaces in paths and prompts."""
+    mib = (ctypes.c_int * 3)(1, 49, pid)  # Darwin CTL_KERN, KERN_PROCARGS2
+    raw = bytearray(os.sysconf("SC_ARG_MAX"))
+    size = ctypes.c_size_t(len(raw))
+    buffer = (ctypes.c_char * len(raw)).from_buffer(raw)
+    if ctypes.CDLL(None).sysctl(mib, len(mib), buffer, ctypes.byref(size), None, ctypes.c_size_t()):
+        raise OSError
+
+    # argc, executable path, padding, argv. Never parse the following environment.
+    argc = int.from_bytes(raw[:4], sys.byteorder, signed=True)
+    if argc < 1:
+        raise ValueError
+    start = raw.index(0, 4, size.value)
+    while start < size.value and raw[start] == 0:
+        start += 1
+    for index in range(argc):
+        end = raw.index(0, start, size.value)
+        if index:
+            yield os.fsdecode(bytes(raw[start:end]))
+        start = end + 1
+
+
+def _interactive_invocation() -> bool:
+    """A local exec resume retains the original interactive transcript header."""
+    if sys.platform != "darwin":
+        return False
+    pid = os.getppid()
+    try:
+        for _ in range(MAX_PARENT_HOPS):
+            if pid <= 1:
+                break
+            parent, executable = subprocess.check_output(
+                ["/bin/ps", "-ww", "-p", str(pid), "-o", "ppid=", "-o", "comm="],
+                stderr=subprocess.DEVNULL,
+                timeout=0.25,
+                text=True,
+            ).split(maxsplit=1)
+            if Path(executable.strip()).name in (
+                "codex",
+                "codex-aarch64-apple-darwin",
+                "codex-x86_64-apple-darwin",
+            ):
+                args = _codex_args(pid)
+                for arg in args:
+                    if arg in CODEX_VALUE_OPTIONS:
+                        next(args)
+                    elif arg == "--" or not arg.startswith("-"):
+                        return arg not in ("exec", "e")
+                return True
+            pid = int(parent)
+    except (OSError, ValueError, StopIteration, subprocess.SubprocessError):
+        pass
+    return False
+
+
 def _first_string(data: dict[str, Any], keys: tuple[str, ...]) -> str:
     for record in _records(data, NESTED_METADATA_KEYS):
         for key in keys:
@@ -250,7 +331,7 @@ def format_clipboard_prompt(prompt: str, data: dict[str, Any]) -> str:
         return ""
 
     text = sanitize_prompt(prompt)
-    if len(" ".join(text.split())) < MIN_PROMPT_CHARS:
+    if len(" ".join(text.split())) < MIN_PROMPT_CHARS or not _interactive_invocation():
         return ""
 
     try:

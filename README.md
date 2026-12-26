@@ -83,11 +83,16 @@ Active hooks:
   desktop alerts.
 
 The clipboard hook checks submission metadata and the transcript's first `session_meta` record (1 MiB limit). Codex CLI
-0.177.4 reports `thread_source=user` even for unattended `codex exec` runs, so a transcript must identify a `cli` or
+0.180.0 reports `thread_source=user` even for unattended `codex exec` runs, so a transcript must identify a `cli` or
 `vscode` session. Without a transcript path, the hook accepts those sources or an explicit user thread. Conflicting
 metadata, unreadable headers, internal notifications, question replies, generated envelopes (heartbeats, delegations,
 message board notifications and automation messages), shared multi-user message envelopes with unverified local
 provenance, and Circadian's unattended repair prompt all skip copying.
+
+`codex exec resume` can retain an interactive session header. On macOS, the hook checks up to six parent processes and
+reads arguments only for the nearest Codex executable. It skips copying for local `exec` and `e` invocations and when
+that check fails. Interactive `codex resume` and app-server sessions remain eligible. A shared or remote app server
+hides the submitting client from the process tree, so the hook still relies on the event and session metadata there.
 
 The hook removes marked pastes and images, fenced code and lines over 400 characters. It squeezes blank lines and keeps
 complete lines up to 150 lines or 8,000 characters. At least 50 characters must remain before the hook adds a prefix

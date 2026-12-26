@@ -2,6 +2,7 @@
 """Unit tests for the Codex prompt clipboard hook."""
 
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -132,6 +133,9 @@ def _local_git(cwd: Path, *args: str) -> str:
 
 
 class TestMetadataPrefix(unittest.TestCase):
+    def setUp(self) -> None:
+        self.enterContext(patch.object(hook, "_interactive_invocation", return_value=True))
+
     def test_builds_metadata_with_thread_id(self) -> None:
         data = {
             "cwd": "/tmp/work/my repo/subdir",
@@ -427,11 +431,30 @@ USER = {"thread_source": "user", "session_id": "0199a213-81c0-7800-8aa1-bbab2a03
 
 class TestMain(unittest.TestCase):
     def setUp(self) -> None:
+        self.enterContext(patch.object(hook.sys, "platform", "darwin"))
+        self.enterContext(patch.object(hook.os, "getppid", return_value=101))
+        self.ps = self.enterContext(
+            patch.object(hook.subprocess, "check_output", return_value="1 /bin/codex\n")
+        )
+        self.sysctl = self.enterContext(patch.object(hook.ctypes, "CDLL")).return_value.sysctl
+        self._set_args()
         self.pbcopy = self.enterContext(patch.object(hook.subprocess, "run"))
         self.pbcopy.return_value.returncode = 0
         self.git = self.enterContext(
             patch.object(hook, "_git_output", return_value="git@example.org:work/demo.git")
         )
+
+    def _set_args(self, *args: str, pid: int = 101) -> None:
+        argv = ("codex", *args)
+        raw = len(argv).to_bytes(4, sys.byteorder) + b"/bin/codex\0\0"
+        raw += b"\0".join(arg.encode() for arg in argv) + b"\0exec\0"
+
+        def sysctl(mib, count, buffer, size, new, length):
+            self.assertEqual(list(mib), [1, 49, pid])
+            buffer[: len(raw)] = raw
+            return 0
+
+        self.sysctl.side_effect = sysctl
 
     def _run_main(self, event: dict[str, Any] | str) -> str:
         raw = event if isinstance(event, str) else json.dumps(event)
@@ -454,6 +477,75 @@ class TestMain(unittest.TestCase):
         self.assertEqual(
             self.pbcopy.call_args.kwargs["input"], f"[repo:demo thread:0199a213]\n{_long_prompt()}"
         )
+
+    def _interactive_event(self) -> dict[str, Any]:
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        transcript = Path(directory) / "rollout.jsonl"
+        payload = {"source": "vscode", "originator": "codex-tui", "thread_source": "user"}
+        transcript.write_text(json.dumps({"type": "session_meta", "payload": payload}))
+        return {
+            **USER,
+            "hook_event_name": "UserPromptSubmit",
+            "cwd": "/tmp/demo",
+            "turn_id": "turn",
+            "transcript_path": str(transcript),
+            "prompt": _long_prompt(),
+        }
+
+    def test_resume_uses_current_invocation_with_an_interactive_header(self) -> None:
+        event = self._interactive_event()
+        for args, copy in (
+            (("exec", "resume", "--last"), False),
+            (("-C", "/a b", "--strict-config", "e", "--json", "resume", "--last"), False),
+            (("--model=sol", "exec", "-c", "key=value", "resume", "id"), False),
+            (("resume", "--last"), True),
+            (("--profile", "exec", "resume", "id"), True),
+            (("app-server", "--listen", "stdio://"), True),
+            (("exec resume is mentioned in this prompt",), True),
+            (("--", "exec"), True),
+        ):
+            with self.subTest(args=args):
+                self._set_args(*args)
+                self.assertEqual(self._run_main(event), "")
+                if copy:
+                    self.pbcopy.assert_called_once()
+                    self.pbcopy.reset_mock()
+                else:
+                    self.pbcopy.assert_not_called()
+                    self.git.assert_not_called()
+
+    def test_reads_only_nearest_codex_argv_through_wrappers(self) -> None:
+        self.ps.side_effect = ["100 /bin/uv", "99 /bin/sh", "98 /Some Path/codex"]
+        self._set_args("resume", "--last", pid=99)
+        self.assertEqual(self._run_main(self._interactive_event()), "")
+        self.assertEqual(self.ps.call_count, 3)
+        self.sysctl.assert_called_once()
+        self.pbcopy.assert_called_once()
+
+    def test_unavailable_or_empty_codex_argv_skips_copy(self) -> None:
+        self.sysctl.side_effect = None
+        for result in (-1, 0):
+            with self.subTest(result=result):
+                self.sysctl.return_value = result
+                self.assertEqual(self._run_main(self._interactive_event()), "")
+                self.pbcopy.assert_not_called()
+                self.git.assert_not_called()
+
+    def test_missing_invocation_evidence_skips_copy(self) -> None:
+        event = self._interactive_event()
+        for failure in (
+            [OSError("private")],
+            [subprocess.TimeoutExpired("private", 0.25)],
+            ["unknown"],
+            ["1 /bin/sh"],
+            ["101 /bin/uv"] * hook.MAX_PARENT_HOPS,
+        ):
+            with self.subTest(failure=failure):
+                self.ps.side_effect = failure
+                self.assertEqual(self._run_main(event), "")
+                self.sysctl.assert_not_called()
+                self.pbcopy.assert_not_called()
+                self.git.assert_not_called()
 
     def test_only_interactive_header_reaches_pbcopy(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
