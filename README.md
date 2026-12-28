@@ -59,6 +59,10 @@ current-user-owned mode-`0700` directory named `codex-*` directly beneath `/tmp`
 
 `hooks.json` registers global Codex CLI hooks. Codex loads it from `~/.codex/hooks.json`.
 
+The Git guard and clipboard hook require Python 3 at `/Users/prb/.local/bin/python3`. Both run directly with `-I -S` and
+use only the standard library. This keeps `uv run` from discovering the current project, creating a virtual environment,
+or syncing dependencies before either hook runs.
+
 Herdr's `SessionStart` hook uses the ignored `herdr-agent-state.sh` script. Herdr manages and overwrites this script
 when its integration is reinstalled or updated. After a fresh checkout, run `herdr integration install codex` to
 recreate it.

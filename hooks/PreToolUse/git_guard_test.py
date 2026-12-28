@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import shlex
 import sys
 import unittest
 from contextlib import redirect_stdout
@@ -142,17 +143,26 @@ class MainTest(unittest.TestCase):
         self.assertEqual(self.run_hook({"tool_input": {}}), "")
         self.assertEqual(self.run_hook({"tool_input": {"command": "echo 'unterminated"}}), "")
 
-    def test_hook_is_registered_for_bash(self) -> None:
-        hooks = json.loads((Path(__file__).parents[2] / "hooks.json").read_text())
-        commands = [
-            hook["command"]
-            for group in hooks["hooks"]["PreToolUse"]
-            if group.get("matcher") == "Bash"
-            for hook in group["hooks"]
-        ]
-        self.assertTrue(
-            any(command.endswith("hooks/PreToolUse/git_guard.py") for command in commands)
-        )
+    def test_python_hooks_skip_project_discovery(self) -> None:
+        hooks = json.loads((Path(__file__).parents[2] / "hooks.json").read_text())["hooks"]
+        for event, matcher, script in (
+            ("PreToolUse", "Bash", "git_guard.py"),
+            ("UserPromptSubmit", None, "copy_prompt_to_clipboard.py"),
+        ):
+            with self.subTest(event=event):
+                commands = [
+                    shlex.split(hook["command"])
+                    for group in hooks[event]
+                    if group.get("matcher") == matcher
+                    for hook in group["hooks"]
+                    if hook["command"].endswith(f"/hooks/{event}/{script}")
+                ]
+                self.assertEqual(len(commands), 1)
+                argv = commands[0]
+                self.assertTrue(Path(argv[0]).is_absolute())
+                self.assertEqual(Path(argv[0]).name, "python3")
+                self.assertEqual(argv[1:-1], ["-I", "-S"])
+                self.assertTrue(Path(argv[-1]).is_absolute())
 
 
 if __name__ == "__main__":
