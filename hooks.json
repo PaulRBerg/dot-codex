@@ -53,6 +53,16 @@
           }
         ],
         "matcher": "^request_user_input$"
+      },
+      {
+        "hooks": [
+          {
+            "command": "/Users/prb/.local/bin/python3 -I -S /Users/prb/.codex/hooks/PreToolUse/cua_recovery.py",
+            "timeout": 2,
+            "type": "command"
+          }
+        ],
+        "matcher": "^mcp__cua_repl__js$"
       }
     ],
     "SessionEnd": [

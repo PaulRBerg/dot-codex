@@ -30,13 +30,12 @@ repository, commits the update, and pushes it; do not hand-edit `AGENTS.md` here
 ## Computer use
 
 Start terminal sessions with `codex` or the chezmoi-managed `c` alias. Both use `config.toml` without a profile,
-allowing the CLI to use the shared background server. Native Computer Use is enabled through `features.computer_use`;
-Chrome DevTools remains enabled.
+allowing the CLI to use the shared background server. With `features.computer_use` enabled, the bundled
+`unified-computer-use` plugin supplies the `cua_repl` MCP server. Chrome DevTools remains enabled.
 
 `helpers/cua-repl` remains available for an explicitly configured `cua_repl` MCP server. It launches the supplied
 runtime command in a separate session while preserving its standard streams and forwarding termination signals. This
-prevents macOS terminal job control from suspending the runtime with `SIGTTOU` when Codex runs in a terminal. No
-`cua_repl` MCP server is currently configured.
+prevents macOS terminal job control from suspending the runtime with `SIGTTOU` when Codex runs in a terminal.
 
 The launcher reads `CFBundleShortVersionString` from `/Applications/ChatGPT.app/Contents/Info.plist` on every launch and
 sets `BROWSER_USE_CODEX_APP_VERSION`, overriding any inherited value. Start a fresh session after changing its launcher
@@ -59,9 +58,9 @@ current-user-owned mode-`0700` directory named `codex-*` directly beneath `/tmp`
 
 `hooks.json` registers global Codex CLI hooks. Codex loads it from `~/.codex/hooks.json`.
 
-The Git guard and clipboard hook require Python 3 at `/Users/prb/.local/bin/python3`. Both run directly with `-I -S` and
-use only the standard library. This keeps `uv run` from discovering the current project, creating a virtual environment,
-or syncing dependencies before either hook runs.
+The Git guard, CUA recovery guard and clipboard hook run `/Users/prb/.local/bin/python3` directly with `-I -S` and use
+only the standard library. This keeps `uv run` from discovering the current project, creating a virtual environment, or
+syncing dependencies before a hook runs.
 
 Herdr's `SessionStart` hook uses the ignored `herdr-agent-state.sh` script. Herdr manages and overwrites this script
 when its integration is reinstalled or updated. After a fresh checkout, run `herdr integration install codex` to
@@ -82,6 +81,11 @@ Active hooks:
   options in any order, and force pushes outside the `git push [origin] <force-flag>` forms that `rules/git.rules`
   prompts on. Execpolicy prefix rules cannot match options after other arguments or anchor at the end of a command, so
   the rules keep only the prefix forms and leave `git stash list`/`show` usable.
+- `hooks/PreToolUse/cua_recovery.py` prevents a new `cua_repl.js` call from queuing behind an abandoned call after the
+  10-round MRTR limit. Run `cua_repl.js_reset`, reinitialize the app or tab and check its state before retrying. A
+  successful reset or JS call clears the guard. It expires after five minutes. The guard opens Codex's local
+  `thread_history_1.sqlite` read-only, checks the last 512 rollout positions in the same thread and lets calls proceed
+  if history is unavailable.
 - `ai-notify event codex` tracks turns silently. The Desktop-owned `notify` wrapper forwards completions to
   `ai-notify codex`, which checks the client that submitted the turn. Only recognized interactive clients can send
   desktop alerts.

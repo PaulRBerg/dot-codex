@@ -170,6 +170,9 @@ notify = [
 [hooks.state."/Users/prb/.codex/hooks.json:interrupt:0:0"]
   trusted_hash = "sha256:221b672728d8a33d82c4de54ddd86fff6586222b9bb9e8245318cfd20cb85644"
 
+[hooks.state."/Users/prb/.codex/hooks.json:pre_tool_use:2:0"]
+  trusted_hash = "sha256:f3710446f8309bdb14b04f1fce10a86539f76cc6991f9d9b61f1597a79863dc6"
+
 # ---------------------------------------------------------------------------- #
 #                                 Marketplaces                                 #
 # ---------------------------------------------------------------------------- #
