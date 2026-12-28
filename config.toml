@@ -73,6 +73,8 @@ notify = [
   # Match the shared daemon default across CLI versions.
   api_key_model_discovery = true
   apps = false
+  # Start remote summaries in the background at the default 65% of the full context window.
+  async_compaction = true
   browser_use = false
   browser_use_external = false
   browser_use_full_cdp_access = false
