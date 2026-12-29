@@ -456,6 +456,10 @@ notify = [
   enabled = false
   name = "work-pets:update-pet"
 
+[[skills.config]]
+  enabled = false
+  name = "write-like-me:write-like-me"
+
 # ---------------------------------------------------------------------------- #
 #                                      TUI                                     #
 # ---------------------------------------------------------------------------- #
