@@ -529,7 +529,7 @@ notify = [
 [projects."/Users/prb/Downloads/big-one"]
   trust_level = "trusted"
 
-[projects."/Users/prb/projects/agent-skills"]
+[projects."/Users/prb/skills"]
   trust_level = "trusted"
 
 [projects."/Users/prb/projects/crypto-sweeper"]
