@@ -610,7 +610,7 @@ notify = [
 [projects."/Users/prb/projects/devkit"]
   trust_level = "trusted"
 
-[projects."/Users/prb/projects/agent-skills-private"]
+[projects."/Users/prb/skills-private"]
   trust_level = "trusted"
 
 [projects."/Users/prb/pad/ghostty"]
