@@ -742,6 +742,9 @@ notify = [
 [projects."/Users/prb/projects/prb-proxy"]
   trust_level = "trusted"
 
+[projects."/Users/prb/projects/epubs"]
+  trust_level = "trusted"
+
 [mcp_servers.prb-life]
   command = "/Applications/PRB Life.app/Contents/MacOS/prb-life-mcp"
   required = false
