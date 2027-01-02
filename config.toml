@@ -205,14 +205,14 @@ notify = [
 [mcp_servers.node_repl]
   args = []
   command = "/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node_repl"
+  env_vars = ["CODEX_APP_RUNTIME_CLI_PATH"]
   startup_timeout_sec = 120
 
 [mcp_servers.node_repl.env]
   BROWSER_USE_AVAILABLE_BACKENDS = ""
   BROWSER_USE_CODEX_APP_BUILD_FLAVOR = "prod"
-  BROWSER_USE_CODEX_APP_VERSION = "26.1218.51550"
+  BROWSER_USE_CODEX_APP_VERSION = "26.1218.102019"
   BROWSER_USE_TINYSKY_ENABLED = "1"
-  CODEX_APP_RUNTIME_CLI_PATH = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
   CODEX_CLI_PATH = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
   CODEX_HOME = "/Users/prb/.codex"
   NODE_REPL_ENABLE_AUDIO = "1"
